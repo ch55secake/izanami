@@ -1,9 +1,11 @@
 use crate::Result;
 use crate::analysis::{Analysis, Stats};
+use crate::dependencies::{Dependency, Import};
 use crate::report::{self, Finding, Report, Results};
 use crate::repository::{revision, root_paths};
-use rusqlite::{Connection, TransactionBehavior, params};
-use serde::Serialize;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::env;
 use std::path::PathBuf;
 
@@ -19,23 +21,66 @@ pub struct Repository {
 #[derive(Serialize)]
 struct Entry {
     id: i64,
+    rule: String,
     repository: String,
     revision: String,
     checked_at: String,
-    window_days: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_days: Option<i64>,
     partial: bool,
     active: bool,
     stale: bool,
     dismissal: Option<String>,
     #[serde(flatten)]
-    evidence: Finding,
+    evidence: Evidence,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Evidence {
+    Hotspot(Finding),
+    Dependency(Dependency),
 }
 
 #[derive(Serialize)]
 struct Occurrence {
     revision: String,
     checked_at: String,
-    evidence: Finding,
+    evidence: Evidence,
+}
+
+fn record(
+    tx: &Transaction,
+    repository: i64,
+    scan: i64,
+    rule: &str,
+    path: &str,
+    symbol: &str,
+    evidence: &impl Serialize,
+) -> Result<()> {
+    let id: i64 = tx.query_row(
+        "INSERT INTO findings(repository, rule, path, symbol, last_seen)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(repository, rule, path, symbol)
+         DO UPDATE SET last_seen=excluded.last_seen, active=1 RETURNING id",
+        params![repository, rule, path, symbol, scan],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO occurrences(finding, scan, evidence) VALUES (?1, ?2, ?3)",
+        params![id, scan, serde_json::to_string(evidence)?],
+    )?;
+    Ok(())
+}
+
+// Scans and imports have independent coverage, but either can observe a
+// different checkout. A return to an older revision needs a fresh snapshot.
+fn same_revision(tx: &Transaction, repository: i64, revision: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT revision=?2 FROM scans WHERE repository=?1 ORDER BY id DESC LIMIT 1",
+        params![repository, revision],
+        |row| row.get(0),
+    )?)
 }
 
 pub fn open() -> Result<Backlog> {
@@ -192,7 +237,9 @@ impl Backlog {
         if latest != repo.latest_scan {
             return Err("Another scan finished first; retry the scan".into());
         }
-        if previous.as_deref() == Some(digest.as_bytes()) {
+        if previous.as_deref() == Some(digest.as_bytes())
+            && same_revision(&tx, repo.id, &report.revision)?
+        {
             tx.execute(
                 "UPDATE scans SET checked_at=CURRENT_TIMESTAMP WHERE id=?",
                 [latest],
@@ -206,28 +253,21 @@ impl Backlog {
             )?;
             let scan = tx.last_insert_rowid();
             for finding in &findings {
-                let id: i64 = tx.query_row(
-                    "INSERT INTO findings(repository, rule, path, symbol, last_seen)
-                     VALUES (?1, 'function-hotspot', ?2, ?3, ?4)
-                     ON CONFLICT(repository, rule, path, symbol)
-                     DO UPDATE SET last_seen=excluded.last_seen, active=1 RETURNING id",
-                    params![
-                        repo.id,
-                        finding.subject.path,
-                        finding.subject.function.name,
-                        scan
-                    ],
-                    |row| row.get(0),
-                )?;
-                tx.execute(
-                    "INSERT INTO occurrences(finding, scan, evidence) VALUES (?1, ?2, ?3)",
-                    params![id, scan, serde_json::to_string(finding)?],
+                record(
+                    &tx,
+                    repo.id,
+                    scan,
+                    "function-hotspot",
+                    &finding.subject.path,
+                    &finding.subject.function.name,
+                    finding,
                 )?;
             }
             // Absence from a partial scan is not evidence of resolution.
             if !partial {
                 tx.execute(
-                    "UPDATE findings SET active=0 WHERE repository=?1 AND last_seen<>?2",
+                    "UPDATE findings SET active=0 WHERE repository=?1 AND last_seen<>?2
+                     AND rule='function-hotspot'",
                     params![repo.id, scan],
                 )?;
             }
@@ -253,12 +293,81 @@ impl Backlog {
         Ok(())
     }
 
+    pub fn import(&mut self, root: &str, report: &Import) -> Result<()> {
+        let context = serde_json::to_string(&report.context)?;
+        let digest = blake3::hash(&serde_json::to_vec(report)?);
+        if revision(root)? != report.revision {
+            return Err("HEAD moved during analysis; retry the import".into());
+        }
+        let repo = self.register(root)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous: Option<(i64, Vec<u8>)> = tx
+            .query_row(
+                "SELECT scan, digest FROM dependency_imports i JOIN scans s ON s.id=i.scan
+             WHERE i.repository=?1 AND i.context=?2 ORDER BY scan DESC LIMIT 1",
+                params![repo.id, context],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((scan, bytes)) = previous
+            && bytes == digest.as_bytes()
+            && same_revision(&tx, repo.id, &report.revision)?
+        {
+            tx.execute(
+                "UPDATE scans SET checked_at=CURRENT_TIMESTAMP WHERE id=?",
+                [scan],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO scans(repository, revision, digest, window_days, shallow, skipped_files, skipped_versions)
+                 VALUES (?1, ?2, ?3, 0, 0, '[]', 0)",
+                params![repo.id, report.revision, digest.as_bytes().as_slice()],
+            )?;
+            let scan = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO dependency_imports(scan, repository, context, complete) VALUES (?1,?2,?3,?4)",
+                params![scan, repo.id, context, report.complete],
+            )?;
+            for dep in report.reviews() {
+                let symbol = serde_json::to_string(&(&dep.name, &report.context))?;
+                record(
+                    &tx,
+                    repo.id,
+                    scan,
+                    "unused-dependency",
+                    &dep.path,
+                    &symbol,
+                    dep,
+                )?;
+            }
+            if report.complete {
+                tx.execute(
+                    "UPDATE findings SET active=0 WHERE repository=?1 AND rule='unused-dependency'
+                     AND last_seen IN (SELECT scan FROM dependency_imports
+                                       WHERE repository=?1 AND context=?2 AND scan<>?3)",
+                    params![repo.id, context, scan],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn entries(&self, id: Option<i64>, all: bool) -> Result<Vec<Entry>> {
         let mut stmt = self.0.prepare(
-            "SELECT f.id, r.root, s.revision, s.checked_at, f.active, f.active AND f.last_seen<>r.latest_scan,
-                    f.dismissal, o.evidence, s.window_days, s.shallow OR s.skipped_versions>0 OR s.skipped_files<>'[]'
+            "SELECT f.id, r.root, s.revision, s.checked_at, f.active,
+                    f.active AND CASE WHEN i.scan IS NULL THEN f.last_seen<>r.latest_scan
+                        ELSE EXISTS (SELECT 1 FROM dependency_imports newer WHERE newer.repository=r.id
+                                     AND newer.context=i.context AND newer.scan>s.id)
+                          OR s.revision<>(SELECT revision FROM scans WHERE repository=r.id
+                                          ORDER BY id DESC LIMIT 1) END,
+                    f.dismissal, o.evidence, NULLIF(s.window_days,0),
+                    COALESCE(NOT i.complete, s.shallow OR s.skipped_versions>0 OR s.skipped_files<>'[]'), f.rule
              FROM findings f JOIN repositories r ON r.id=f.repository
              JOIN scans s ON s.id=f.last_seen
+             LEFT JOIN dependency_imports i ON i.scan=s.id
              JOIN occurrences o ON o.finding=f.id AND o.scan=s.id
              WHERE f.id=?1 OR (?1 IS NULL AND r.enabled AND f.active AND (?2 OR f.dismissal IS NULL))
              ORDER BY r.root, f.id")?;
@@ -276,9 +385,13 @@ impl Backlog {
                 evidence: serde_json::from_str(row.get_ref(7)?.as_str()?)?,
                 window_days: row.get(8)?,
                 partial: row.get(9)?,
+                rule: row.get(10)?,
             });
         }
-        entries.sort_by_key(|entry| entry.evidence.rank());
+        entries.sort_by_key(|entry| match &entry.evidence {
+            Evidence::Hotspot(f) => f.rank(),
+            Evidence::Dependency(_) => Reverse((false, 0, 0, 0)),
+        });
         Ok(entries)
     }
 
@@ -321,24 +434,32 @@ impl Backlog {
             );
         } else {
             entry.print();
-            let f = &entry.evidence;
-            println!(
-                "{} confidence. {}\n{}\nAcceptance: {}\nUncertainty: {}",
-                f.confidence, f.reason, f.suggestion, f.acceptance, f.uncertainty
-            );
-            let commits: Vec<_> = f.commits.iter().take(5).map(|id| &id[..8]).collect();
-            println!(
-                "Recent commits: {} (use --json for all evidence)",
-                commits.join(" ")
-            );
+            match &entry.evidence {
+                Evidence::Hotspot(f) => {
+                    println!(
+                        "{} confidence. {}\n{}\nAcceptance: {}\nUncertainty: {}",
+                        f.confidence, f.reason, f.suggestion, f.acceptance, f.uncertainty
+                    );
+                    let commits: Vec<_> = f.commits.iter().take(5).map(|id| &id[..8]).collect();
+                    println!(
+                        "Recent commits: {} (use --json for all evidence)",
+                        commits.join(" ")
+                    );
+                }
+                Evidence::Dependency(d) => d.print_review(),
+            }
             for item in history {
-                println!(
-                    "Detected {} UTC  {}  cognitive {}, {} edits",
-                    item.checked_at,
-                    item.revision,
-                    item.evidence.subject.function.metrics.cognitive,
-                    item.evidence.commits.len()
-                );
+                print!("Detected {} UTC  {}  ", item.checked_at, item.revision);
+                match item.evidence {
+                    Evidence::Hotspot(f) => println!(
+                        "cognitive {}, {} edits",
+                        f.subject.function.metrics.cognitive,
+                        f.commits.len()
+                    ),
+                    Evidence::Dependency(d) => {
+                        println!("{:?}:{}  {}", d.path, d.start, d.context.label())
+                    }
+                }
             }
         }
         Ok(())
@@ -362,26 +483,45 @@ impl Backlog {
 
 impl Entry {
     fn print(&self) {
-        let f = &self.evidence;
-        let subject = &f.subject.function;
-        println!(
-            "#{} [{}] {} @ {}  {}  {:?}:{}–{}  ({} edits, {} days, cognitive {})",
-            self.id,
-            f.priority,
-            self.repository,
-            &self.revision[..8],
-            subject.name,
-            f.subject.path,
-            subject.start,
-            subject.end,
-            f.commits.len(),
-            f.active_days,
-            subject.metrics.cognitive
-        );
+        match &self.evidence {
+            Evidence::Hotspot(f) => {
+                let subject = &f.subject.function;
+                println!(
+                    "#{} [{}] {} @ {}  {}  {:?}:{}–{}  ({} edits, {} days, cognitive {})",
+                    self.id,
+                    f.priority,
+                    self.repository,
+                    &self.revision[..8],
+                    subject.name,
+                    f.subject.path,
+                    subject.start,
+                    subject.end,
+                    f.commits.len(),
+                    f.active_days,
+                    subject.metrics.cognitive
+                );
+            }
+            Evidence::Dependency(d) => println!(
+                "#{} [{}] {} @ {}  Review {} in {}  {:?}:{}  ({})",
+                self.id,
+                d.priority().unwrap_or("observation"),
+                self.repository,
+                &self.revision[..8],
+                d.name,
+                d.package,
+                d.path,
+                d.start,
+                d.context.label()
+            ),
+        }
         if !self.active {
             println!("  No longer detected");
+        } else if self.stale && matches!(self.evidence, Evidence::Dependency(_)) {
+            println!("  Previous dependency evidence; refresh the report");
         } else if self.stale {
             println!("  Last observed before an incomplete scan");
+        } else if self.partial && matches!(self.evidence, Evidence::Dependency(_)) {
+            println!("  Partial dependency report");
         } else if self.partial {
             println!("  Incomplete scan; evidence may be limited");
         }

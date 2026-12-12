@@ -142,6 +142,247 @@ fn seed(repo: &Path) {
 }
 
 #[test]
+fn cargo_imports_match_committed_declarations_and_keep_conditional_uses_out_of_the_backlog() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("backlog.sqlite3");
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join("member")).unwrap();
+    git(&repo, &["init", "-q"], 0);
+    let manifest = repo.join("member/Cargo.toml");
+    fs::write(
+        &manifest,
+        r#"[package]
+name = "member"
+[dependencies]
+  plain = "1"
+optional = { version = "1", optional = true }
+shared.workspace = true
+tls = "1"
+ambiguous = "1"
+[features]
+secure = ["dep:optional", "tls/native"]
+[target.'cfg(unix)'.dependencies]
+unix = "1"
+[dev-dependencies]
+ambiguous = "1"
+[build-dependencies]
+generator = "1"
+"#,
+    )
+    .unwrap();
+    git(&repo, &["add", "."], 0);
+    git(&repo, &["commit", "-qm", "manifest"], 1);
+    let head = git(&repo, &["rev-parse", "HEAD"], 0);
+    fs::write(&manifest, "[package]\nname = 'dirty'").unwrap();
+    let report = temp.path().join("machete.json");
+    let input = serde_json::json!({"crates":[{
+        "package_name":"member", "manifest_path":"./member/Cargo.toml",
+        "unused":["optional","plain","shared","tls","ambiguous","unix","plain"],
+        "unused_build":["generator"], "ignored_used":[]
+    }]});
+    fs::write(&report, input.to_string()).unwrap();
+    let mut args = vec![
+        "dependencies",
+        repo.to_str().unwrap(),
+        report.to_str().unwrap(),
+        "--tool",
+        "cargo-machete",
+        "--revision",
+        &head,
+        "--json",
+    ];
+    let preview: Value = serde_json::from_str(&cli(&db, &args)).unwrap();
+    assert!(!db.exists());
+    assert!(
+        preview["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|o| o["excluded"].is_string())
+    );
+    args.extend([
+        "--target",
+        "all",
+        "--features",
+        "all",
+        "--save",
+        "--complete",
+    ]);
+    let saved: Value = serde_json::from_str(&cli(&db, &args)).unwrap();
+    assert_eq!(saved["observations"].as_array().unwrap().len(), 8);
+    let list = || -> Value { serde_json::from_str(&cli(&db, &["findings", "--json"])).unwrap() };
+    let results = list();
+    assert_eq!(results.as_array().unwrap().len(), 1);
+    assert_eq!(results[0]["path"], "member/Cargo.toml");
+    assert_eq!(results[0]["start"], 4);
+    assert_eq!(results[0]["name"], "plain");
+    assert_eq!(results[0]["rule"], "unused-dependency");
+    assert_eq!(results[0]["revision"], head);
+
+    for invalid in [
+        input.to_string().replace("./member/", "../member/"),
+        input.to_string().replace("plain", "not-declared"),
+        r#"{"crates":[{"manifest_path":"member/Cargo.toml","package_name":"member"}]}"#.into(),
+    ] {
+        fs::write(&report, invalid).unwrap();
+        assert!(!run(&db, &args).status.success());
+    }
+    fs::write(&report, "{}").unwrap();
+    git(&repo, &["commit", "-qam", "changed"], 0);
+    assert!(!run(&db, &args).status.success());
+    assert_eq!(list(), results);
+}
+
+#[test]
+fn imports_preserve_hotspots_and_isolate_history_and_review_decisions_by_build_context() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("backlog.sqlite3");
+    let repo = temp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    seed(&repo);
+    let manifest = repo.join("Cargo.toml");
+    let text =
+        "[package]\nname='sample'\n[dependencies]\nunused='1'\n[dev-dependencies]\nhelper='2'\n";
+    fs::write(&manifest, text).unwrap();
+    git(&repo, &["add", "."], 0);
+    git(&repo, &["commit", "-qm", "manifest"], 2);
+    let report = temp.path().join("udeps.json");
+    let input = serde_json::json!({"success":false, "unused_deps":{"sample 0.1.0":{
+        "manifest_path":manifest.canonicalize().unwrap(), "normal":["unused"],
+        "development":["helper"], "build":[]
+    }}, "note":null});
+    let import = |features: &str, complete: bool| {
+        let head = git(&repo, &["rev-parse", "HEAD"], 0);
+        let mut args = vec![
+            "dependencies",
+            repo.to_str().unwrap(),
+            report.to_str().unwrap(),
+            "--tool",
+            "cargo-udeps",
+            "--revision",
+            &head,
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--features",
+            features,
+            "--save",
+        ];
+        if complete {
+            args.push("--complete");
+        }
+        cli(&db, &args);
+    };
+    let list = || -> Value { serde_json::from_str(&cli(&db, &["findings", "--json"])).unwrap() };
+    fs::write(&report, input.to_string()).unwrap();
+    import("default,tls", true);
+    import("tls,default", true);
+    let id = list()[0]["id"].to_string();
+    let show = || -> Value { serde_json::from_str(&cli(&db, &["show", &id, "--json"])).unwrap() };
+    assert_eq!(show()["history"].as_array().unwrap().len(), 1);
+    cli(&db, &["dismiss", &id, "--reason", "generated"]);
+    import("default", true);
+    cli(&db, &["scan"]);
+    let saved = list();
+    assert_eq!(saved.as_array().unwrap().len(), 2);
+    assert_eq!(saved[0]["name"], "busy");
+    assert_eq!(
+        saved[1]["context"]["features"],
+        serde_json::json!(["default"])
+    );
+    assert_eq!(saved[1]["stale"], false);
+    fs::write(&manifest, format!("# moved\n{text}")).unwrap();
+    git(&repo, &["commit", "-qam", "shift declaration"], 1);
+    import("default,tls", true);
+    assert_eq!(list()[1]["stale"], true);
+    cli(&db, &["scan"]);
+    let detail = show();
+    assert_eq!(detail["finding"]["dismissal"], "generated");
+    assert_eq!(detail["finding"]["stale"], false);
+    assert_eq!(detail["history"][0]["evidence"]["start"], 5);
+    assert_eq!(detail["history"][1]["evidence"]["start"], 4);
+    fs::write(&report, r#"{"success":true,"unused_deps":{}}"#).unwrap();
+    import("default,tls", false);
+    assert_eq!(show()["finding"]["stale"], true);
+    assert_eq!(show()["finding"]["active"], true);
+    import("default,tls", true);
+    assert_eq!(show()["finding"]["active"], false);
+    assert_eq!(list().as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn go_tidy_reviews_only_removed_direct_modules_and_rejects_mismatched_diffs() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("backlog.sqlite3");
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    git(&repo, &["init", "-q"], 0);
+    let manifest = repo.join("sub/go.mod");
+    let text = "module example.com/app\n\nrequire (\n\texample.com/drop v1.0.0\n\texample.com/bump v1.0.0\n\texample.com/move v1.0.0\n\texample.com/transitive v1.0.0 // indirect\n)\n";
+    fs::write(&manifest, text).unwrap();
+    git(&repo, &["add", "."], 0);
+    git(&repo, &["commit", "-qm", "go.mod"], 1);
+    let head = git(&repo, &["rev-parse", "HEAD"], 0);
+    let report = temp.path().join("tidy.diff");
+    let diff = "diff current/go.mod tidy/go.mod
+--- current/go.mod
++++ tidy/go.mod
+@@ -1,8 +1,5 @@
+ module example.com/app
+\x20
+-require (
+-\texample.com/drop v1.0.0
+-\texample.com/bump v1.0.0
+-\texample.com/move v1.0.0
+-\texample.com/transitive v1.0.0 // indirect
+-)
++require example.com/bump v1.1.0
++
++require example.com/move v1.0.0 // indirect
+diff current/go.sum tidy/go.sum
+--- current/go.sum
++++ tidy/go.sum
+@@ -1,1 +0,0 @@
+-example.com/drop v1.0.0 h1:example
+";
+    fs::write(&report, diff).unwrap();
+    let args = [
+        "dependencies",
+        repo.to_str().unwrap(),
+        report.to_str().unwrap(),
+        "--tool",
+        "go-mod-tidy",
+        "--revision",
+        &head,
+        "--manifest",
+        "./sub/go.mod",
+        "--json",
+        "--save",
+        "--complete",
+    ];
+    let result: Value = serde_json::from_str(&cli(&db, &args)).unwrap();
+    assert_eq!(result["observations"].as_array().unwrap().len(), 2);
+    assert_eq!(result["observations"][1]["name"], "example.com/transitive");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), text);
+    for invalid in [
+        diff.replace("drop", "unknown"),
+        diff.replace("+require example.com/bump", "+invalid example.com/bump"),
+        "diff current/go.mod tidy/go.mod\n".into(),
+    ] {
+        fs::write(&report, invalid).unwrap();
+        assert!(!run(&db, &args).status.success());
+    }
+    let list = || -> Value { serde_json::from_str(&cli(&db, &["findings", "--json"])).unwrap() };
+    let saved = list();
+    assert_eq!(saved.as_array().unwrap().len(), 1);
+    assert_eq!(saved[0]["name"], "example.com/drop");
+    assert_eq!(saved[0]["start"], 4);
+    assert_eq!(saved[0]["context"]["manifest"], "sub/go.mod");
+    fs::write(&report, "").unwrap();
+    cli(&db, &args);
+    assert_eq!(list(), serde_json::json!([]));
+}
+
+#[test]
 fn incremental_scans_reuse_history_when_the_candidate_set_changes() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("backlog.sqlite3");

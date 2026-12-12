@@ -21,6 +21,10 @@ rankings. Compare a warm scan with `scan --no-cache` when changing analysis.
 joint edits. Keep exact matches distinct from renamed candidates. Review
 the joint commits before promoting a group into a persistent task.
 
+`dependencies` reads captured reports against committed manifests. See
+[dependency imports](docs/dependencies.md) for supported formats and the
+scope of `--complete`. Keep imports independent of function scan coverage.
+
 Use the GitHub issues to plan the catalogue, duplicate detection, architecture
 rules, documentation checks and performance history. Keep analysis local and
 deterministic first. Later, let users send reviewed tasks to Caelum, verify

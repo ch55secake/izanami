@@ -46,6 +46,8 @@ izanami dismiss 1 --reason "Intentional event dispatcher"
 izanami findings --all
 izanami reopen 1
 ```
+You can also [import dependency reports](docs/dependencies.md) from Cargo and
+Go tools. Use `--save` to add eligible reviews to the backlog.
 
 Scans reuse unchanged code analysis. SQLite stores measurements, Git references
 and review decisions in `$XDG_DATA_HOME/izanami/backlog.sqlite3`, falling back

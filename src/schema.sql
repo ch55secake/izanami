@@ -17,6 +17,16 @@ CREATE TABLE IF NOT EXISTS scans (
     skipped_files TEXT NOT NULL,
     skipped_versions INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS scans_by_repository ON scans(repository, id);
+
+-- Imports have independent coverage and never replace the latest source scan.
+CREATE TABLE IF NOT EXISTS dependency_imports (
+    scan INTEGER PRIMARY KEY REFERENCES scans(id),
+    repository INTEGER NOT NULL REFERENCES repositories(id),
+    context TEXT NOT NULL,
+    complete INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS imports_by_context ON dependency_imports(repository, context, scan);
 
 CREATE TABLE IF NOT EXISTS findings (
     id INTEGER PRIMARY KEY,
