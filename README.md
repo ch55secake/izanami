@@ -32,6 +32,8 @@ izanami dismiss 1 --reason "Intentional dispatch logic"
 izanami findings --all
 izanami reopen 1
 ```
+You can also [import dependency reports](docs/dependencies.md) from Cargo and
+Go tools. Use `--save` to add eligible reviews to the backlog.
 
 The backlog ranks active findings across repositories using the same policy
 as a one-off report. `--all` also includes dismissed items. `--json` returns
@@ -71,9 +73,6 @@ saving results. One-off `complexity`, `findings <path>` and `duplicates`
 reports remain independent of SQLite.
 
 ## Review a repository without saving a scan
-
-You can review function hotspots from Git history or
-[import dependency reports](docs/dependencies.md) from Cargo and Go tools.
 
 ```sh
 cargo run --release -- findings ../orbit
