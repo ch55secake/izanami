@@ -268,7 +268,7 @@ fn go_architecture_uses_import_paths_and_keeps_nested_modules_separate() {
         ]}),
     );
     let path = repo.to_str().unwrap();
-    assert!(cli(&db, &["architecture", path, "--check"]).contains("0 violations"));
+    assert!(cli(&db, &["architecture", path, "--check"]).contains("violations: 0"));
     let local = repo.join("local.json");
     let mut rules: Value =
         serde_json::from_slice(&fs::read(repo.join(".izanami/architecture.json")).unwrap())

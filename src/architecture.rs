@@ -291,7 +291,7 @@ pub fn run(options: Options) -> Result<()> {
         println!("Revision {}", report.revision);
         for (root, graph) in &report.graphs {
             println!(
-                "{root}: {} modules, {} edges",
+                "{root}  modules: {}, edges: {}",
                 graph.modules.len(),
                 graph.edges.len()
             );
@@ -300,7 +300,7 @@ pub fn run(options: Options) -> Result<()> {
             }
         }
         println!(
-            "{} rules, {} violations",
+            "Rules: {}, violations: {}",
             report.policy.deny.len(),
             report.violations.len()
         );
