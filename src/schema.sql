@@ -28,6 +28,15 @@ CREATE TABLE IF NOT EXISTS dependency_imports (
 );
 CREATE INDEX IF NOT EXISTS imports_by_context ON dependency_imports(repository, context, scan);
 
+-- Historical CI evidence does not describe the current source scan.
+CREATE TABLE IF NOT EXISTS ci_reports (
+    id INTEGER PRIMARY KEY,
+    repository INTEGER NOT NULL REFERENCES repositories(id),
+    digest BLOB NOT NULL,
+    payload TEXT NOT NULL,
+    UNIQUE (repository, digest)
+);
+
 CREATE TABLE IF NOT EXISTS findings (
     id INTEGER PRIMARY KEY,
     repository INTEGER NOT NULL REFERENCES repositories(id),

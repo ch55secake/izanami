@@ -49,6 +49,10 @@ izanami reopen 1
 You can also [import dependency reports](docs/dependencies.md) from Cargo and
 Go tools. Use `--save` to add eligible reviews to the backlog.
 
+Use `izanami regressions . current.json --baseline previous.json` to
+[compare CI runs](docs/regressions.md) for binary growth, slow tests,
+platform failures and changes in captured fixture outputs.
+
 Scans reuse unchanged code analysis. SQLite stores measurements, Git references
 and review decisions in `$XDG_DATA_HOME/izanami/backlog.sqlite3`, falling back
 to `~/.local/share/izanami/backlog.sqlite3`. Set `IZANAMI_DB` to choose another file.

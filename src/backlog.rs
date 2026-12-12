@@ -107,6 +107,36 @@ pub fn open() -> Result<Backlog> {
 }
 
 impl Backlog {
+    pub fn save_ci(&self, path: &str, payload: &str) -> Result<i64> {
+        let repo = self.register(path)?;
+        let digest = blake3::hash(payload.as_bytes());
+        Ok(self.0.query_row(
+            "INSERT INTO ci_reports(repository, digest, payload) VALUES (?1, ?2, ?3)
+             ON CONFLICT(repository, digest) DO UPDATE SET digest=excluded.digest RETURNING id",
+            params![repo.id, digest.as_bytes().as_slice(), payload],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn ci_history(
+        &self,
+        path: &str,
+        id: Option<i64>,
+        mut visit: impl FnMut(i64, &str) -> Result<()>,
+    ) -> Result<()> {
+        let (root, common) = root_paths(path)?;
+        let mut query = self.0.prepare(
+            "SELECT c.id, c.payload FROM ci_reports c JOIN repositories r ON r.id=c.repository
+             WHERE r.root=?1 AND r.common_dir=?2 AND r.enabled AND (?3 IS NULL OR c.id=?3)
+             ORDER BY c.id DESC",
+        )?;
+        let mut rows = query.query(params![root, common, id])?;
+        while let Some(row) = rows.next()? {
+            visit(row.get(0)?, row.get_ref(1)?.as_str()?)?;
+        }
+        Ok(())
+    }
+
     pub fn register(&self, path: &str) -> Result<Repository> {
         let (root, common_dir) = root_paths(path)?;
         let (id, latest_scan) = self
