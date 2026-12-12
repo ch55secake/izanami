@@ -4,6 +4,7 @@ mod backlog;
 mod dependencies;
 mod docs;
 mod duplicates;
+mod regressions;
 mod report;
 mod repository;
 mod source;
@@ -66,6 +67,8 @@ enum Command {
     /// Manage explicitly selected local repositories
     #[command(subcommand)]
     Repo(Repo),
+    /// Compare captured CI measurements, or list saved CI history
+    Regressions(regressions::Options),
     /// Register and scan a Git root, or refresh all registered repositories
     Scan {
         repository: Option<String>,
@@ -124,6 +127,7 @@ fn main() -> Result<()> {
         }
         Command::Repo(Repo::List) => backlog::open()?.repositories(),
         Command::Repo(Repo::Remove { id }) => backlog::open()?.remove(id),
+        Command::Regressions(options) => regressions::run(options),
         Command::Scan {
             repository,
             no_cache,

@@ -25,6 +25,10 @@ the joint commits before promoting a group into a persistent task.
 [dependency imports](docs/dependencies.md) for supported formats and the
 scope of `--complete`. Keep imports independent of function scan coverage.
 
+`regressions` compares [captured CI reports](docs/regressions.md) by exact
+platform, toolchain and profile. Keep saved CI history independent of scans.
+Never run a fixture or infer a failure from a missing result.
+
 `architecture` checks [explicit module boundaries](docs/architecture.md)
 against a pinned tree. Keep each rule scoped to one crate or Go module.
 Ambiguous or missing modules must not turn into clean `--check` results.

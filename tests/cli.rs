@@ -1122,3 +1122,288 @@ fn go_renames_preserve_use_order_and_bulk_edits_do_not_trigger_review() {
     assert_eq!(coupling["shared_days"], 2);
     assert!(coupling.get("review").is_none());
 }
+
+fn ci_report(repo: &Path, file: &str, rev: &str, runs: Value) -> String {
+    let path = repo.join(file);
+    let report = serde_json::json!({
+        "version": 1, "revision": git(repo, &["rev-parse", rev], 0), "runs": runs
+    });
+    fs::write(&path, report.to_string()).unwrap();
+    path.into_os_string().into_string().unwrap()
+}
+
+#[test]
+fn regression_limits_are_explicit_and_timings_keep_missing_values_distinct_from_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    let db = repo.join("unused.sqlite3");
+    seed(repo);
+    let base = ci_report(
+        repo,
+        "old.json",
+        "HEAD~1",
+        serde_json::json!([{
+            "platform":"linux", "toolchain":"rustc 1", "profile":"release", "status":"passed",
+            "binary_bytes":{"cli":1000,"gui":100}, "test_duration_ms":150,
+            "tests_ms":{"b":0,"a":120}
+        }]),
+    );
+    let now = ci_report(
+        repo,
+        "new.json",
+        "HEAD",
+        serde_json::json!([{
+            "platform":"linux", "toolchain":"rustc 1", "profile":"release", "status":"passed",
+            "binary_bytes":{"cli":1250,"gui":75}, "test_duration_ms":200,
+            "tests_ms":{"a":75,"c":50,"b":75}
+        }]),
+    );
+    let args = [
+        "regressions",
+        repo.to_str().unwrap(),
+        &now,
+        "--baseline",
+        &base,
+        "--json",
+        "--check",
+    ];
+    let report: Value = serde_json::from_str(&cli(&db, &args)).unwrap();
+    assert_eq!(report["regressions"], 0);
+    assert_eq!(report["incomplete"], false);
+    let row = &report["matrix"][0];
+    assert_eq!(row["binary_bytes"]["gui"]["delta"], -25);
+    assert_eq!(row["binary_bytes"]["cli"]["percent"], 25.0);
+    assert_eq!(row["test_duration_ms"]["delta"], 50);
+    assert_eq!(row["tests"][0]["name"], "a");
+    assert_eq!(row["tests"][0]["duration_ms"]["delta"], -45);
+    assert_eq!(row["tests"][1]["name"], "b");
+    assert_eq!(row["tests"][1]["duration_ms"]["delta"], 75);
+    assert!(row["tests"][1]["duration_ms"]["percent"].is_null());
+    assert!(row["tests"][2]["duration_ms"]["delta"].is_null());
+    let mut limited = args.to_vec();
+    limited.extend(["--max-byte-growth", "250", "--max-duration-growth-ms", "50"]);
+    cli(&db, &limited);
+    let limited = [
+        &args[..],
+        &["--max-byte-growth", "249", "--max-duration-growth-ms", "49"],
+    ]
+    .concat();
+    let result = run(&db, &limited);
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["regressions"], 2);
+    assert!(report["matrix"][0]["reviews"][0]["acceptance"].is_string());
+    assert!(!db.exists());
+}
+
+#[test]
+fn regression_matrix_never_substitutes_another_build_for_a_missing_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    let db = repo.join("unused.sqlite3");
+    seed(repo);
+    let base = ci_report(
+        repo,
+        "old.json",
+        "HEAD~1",
+        serde_json::json!([
+            {"platform":"linux","toolchain":"go1","profile":"release","status":"passed","binary_bytes":{"app":10}},
+            {"platform":"mac","toolchain":"go1","profile":"release","status":"passed"},
+            {"platform":"win","toolchain":"go1","profile":"release","status":"passed"}
+        ]),
+    );
+    let now = ci_report(
+        repo,
+        "new.json",
+        "HEAD",
+        serde_json::json!([
+            {"platform":"win","toolchain":"go1","profile":"release","status":"skipped"},
+            {"platform":"mac","toolchain":"go1","profile":"release","status":"failed"},
+            {"platform":"linux","toolchain":"go2","profile":"release","status":"passed","binary_bytes":{"app":1000}},
+            {"platform":"linux","toolchain":"go1","profile":"debug","status":"passed","binary_bytes":{"app":2000}}
+        ]),
+    );
+    let report: Value = serde_json::from_str(&cli(
+        &db,
+        &[
+            "regressions",
+            repo.to_str().unwrap(),
+            &now,
+            "--baseline",
+            &base,
+            "--max-byte-growth",
+            "0",
+            "--json",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(report["regressions"], 1);
+    assert_eq!(report["incomplete"], true);
+    let rows = report["matrix"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    for row in &rows[..3] {
+        assert!(row["binary_bytes"]["app"]["delta"].is_null());
+        assert_eq!(row["reviews"], serde_json::json!([]));
+    }
+    assert_eq!(rows[0]["baseline_status"], "missing");
+    assert_eq!(rows[1]["status"], "missing");
+    assert_eq!(rows[2]["baseline_status"], "missing");
+    assert_eq!(rows[3]["status"], "failed");
+    assert_eq!(rows[3]["reviews"][0]["kind"], "compatibility");
+    assert_eq!(rows[4]["status"], "skipped");
+    assert_eq!(rows[4]["reviews"], serde_json::json!([]));
+}
+
+#[test]
+fn regression_replays_require_identical_inputs_and_keep_incomplete_checks_red() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    let db = repo.join("unused.sqlite3");
+    seed(repo);
+    let capture = |file, revision, input: &str, output: &str| {
+        ci_report(
+            repo,
+            file,
+            revision,
+            serde_json::json!([{
+                "platform":"linux","toolchain":"go1","profile":"cli","status":"passed",
+                "fixtures":{"status":{"input_sha256":input.repeat(64),"output_sha256":output.repeat(64)}}
+            }]),
+        )
+    };
+    let base = capture("old.json", "HEAD~1", "a", "b");
+    for (input, output, expected, count, incomplete) in [
+        ("a", "b", "matched", 0, false),
+        ("a", "c", "changed", 1, false),
+        ("b", "c", "different-input", 0, true),
+    ] {
+        let now = capture("new.json", "HEAD", input, output);
+        let result = run(
+            &db,
+            &[
+                "regressions",
+                repo.to_str().unwrap(),
+                &now,
+                "--baseline",
+                &base,
+                "--json",
+                "--check",
+            ],
+        );
+        assert_eq!(result.status.success(), expected == "matched");
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["regressions"], count);
+        assert_eq!(report["incomplete"], incomplete);
+        assert_eq!(
+            report["matrix"][0]["fixtures"]["status"]["result"],
+            expected
+        );
+    }
+}
+
+#[test]
+fn ci_history_is_deduplicated_repository_scoped_and_independent_of_source_scans() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    let db = repo.join("history.sqlite3");
+    let path = repo.to_str().unwrap();
+    seed(repo);
+    cli(&db, &["scan", path]);
+    let before = cli(&db, &["findings", "--json"]);
+    let mut runs = serde_json::json!([
+        {"platform":"linux","toolchain":"go1","profile":"release","status":"passed","binary_bytes":{"app":100}},
+        {"platform":"mac","toolchain":"go1","profile":"release","status":"skipped"}
+    ]);
+    let old = ci_report(repo, "old.json", "HEAD~1", runs.clone());
+    let save = ["regressions", path, &old, "--save", "--json"];
+    let first = cli(&db, &save);
+    runs.as_array_mut().unwrap().reverse();
+    ci_report(repo, "old.json", "HEAD~1", runs.clone());
+    assert_eq!(first, cli(&db, &save));
+    runs[1]["binary_bytes"]["app"] = 150.into();
+    let now = ci_report(repo, "new.json", "HEAD", runs);
+    cli(&db, &["regressions", path, &now, "--save"]);
+    fs::remove_file(old).unwrap();
+    fs::remove_file(now).unwrap();
+    let saved: Value = serde_json::from_str(&cli(
+        &db,
+        &["regressions", path, "@2", "--baseline", "@1", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(
+        saved["baseline_revision"],
+        git(repo, &["rev-parse", "HEAD~1"], 0)
+    );
+    assert_eq!(saved["matrix"][0]["binary_bytes"]["app"]["delta"], 50);
+    let history: Value = serde_json::from_str(&cli(&db, &["regressions", path, "--json"])).unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 4);
+    assert_eq!(history[0]["id"], 2);
+    assert_eq!(history[2]["id"], 1);
+    assert_eq!(cli(&db, &["findings", "--json"]), before);
+    let other = tempfile::tempdir().unwrap();
+    git(other.path(), &["init", "-q"], 0);
+    assert!(
+        !run(&db, &["regressions", other.path().to_str().unwrap(), "@1"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn invalid_ci_evidence_is_rejected_before_registering_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    seed(repo);
+    let db = repo.join("unused.sqlite3");
+    let valid = serde_json::json!({"platform":"linux","toolchain":"rust","profile":"release","status":"passed"});
+    let file = repo.join("invalid.json");
+    let head = git(repo, &["rev-parse", "HEAD"], 0);
+    let blob = git(repo, &["rev-parse", "HEAD:lib.rs"], 0);
+    let repeated = r#"{"version":1,"revision":"REV","runs":[{"platform":"linux","toolchain":"rust",
+        "profile":"release","status":"passed","tests_ms":{"same":99,"same":0}}]}"#;
+    fs::write(&file, repeated.replace("REV", &head)).unwrap();
+    let result = run(
+        &db,
+        &[
+            "regressions",
+            repo.to_str().unwrap(),
+            file.to_str().unwrap(),
+            "--save",
+        ],
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Duplicate CI measurement"));
+    for (rev, runs) in [
+        ("HEAD", serde_json::json!([valid])),
+        (blob.as_str(), serde_json::json!([valid])),
+        (&head, serde_json::json!([valid, valid])),
+        (
+            &head,
+            serde_json::json!([{"platform":"linux","toolchain":"rust","profile":"release","status":"failed","test_duration_ms":500}]),
+        ),
+        (
+            &head,
+            serde_json::json!([{"platform":"linux","toolchain":"rust","profile":"release","status":"passed","fixtures":{"bad":{"input_sha256":"abc","output_sha256":"abc"}}}]),
+        ),
+    ] {
+        fs::write(
+            &file,
+            serde_json::json!({"revision":rev,"version":1,"runs":runs}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            !run(
+                &db,
+                &[
+                    "regressions",
+                    repo.to_str().unwrap(),
+                    file.to_str().unwrap(),
+                    "--save"
+                ]
+            )
+            .status
+            .success()
+        );
+        assert!(!db.exists());
+    }
+}
