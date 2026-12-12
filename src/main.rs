@@ -3,6 +3,7 @@ mod architecture;
 mod backlog;
 mod dashboard;
 mod dependencies;
+mod docs;
 mod duplicates;
 mod regressions;
 mod report;
@@ -40,6 +41,8 @@ enum Command {
     Architecture(architecture::Options),
     /// Review an existing Cargo or Go unused-dependency report
     Dependencies(dependencies::Options),
+    /// Check local Markdown links and CLI examples against committed help
+    Docs(docs::Options),
     /// Compare Rust and Go implementations across one or more Git roots
     Duplicates {
         #[arg(required = true)]
@@ -111,6 +114,7 @@ fn main() -> Result<()> {
         Command::Hotspots { repository } => hotspots(&repository),
         Command::Architecture(options) => architecture::run(options),
         Command::Dependencies(options) => dependencies::run(options),
+        Command::Docs(options) => docs::run(options),
         Command::Duplicates { repositories, json } => duplicates::run(&repositories, json),
         Command::Complexity { repository, json } => one_off(&repository, false, json),
         Command::Findings {

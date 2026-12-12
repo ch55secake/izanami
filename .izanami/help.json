@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "commands": {
+    "izanami": {
+      "flags": ["-h", "--help"],
+      "subcommands": {
+        "architecture": {
+          "flags": ["-h", "--help", "--check", "--json"],
+          "options": ["--rules"]
+        },
+        "complexity": { "flags": ["-h", "--help", "--json"] },
+        "dashboard": { "flags": ["-h", "--help"], "options": ["--port"] },
+        "dependencies": {
+          "flags": ["-h", "--help", "--complete", "--json", "--save"],
+          "options": ["--features", "--manifest", "--revision", "--target", "--tool"]
+        },
+        "dismiss": { "flags": ["-h", "--help"], "options": ["--reason"] },
+        "docs": {
+          "flags": ["-h", "--help", "--check", "--json"],
+          "options": ["--fixture"]
+        },
+        "duplicates": { "flags": ["-h", "--help", "--json"] },
+        "findings": { "flags": ["-h", "--help", "--all", "--json"] },
+        "help": {},
+        "hotspots": { "flags": ["-h", "--help"] },
+        "regressions": {
+          "flags": ["-h", "--help", "--check", "--json", "--save"],
+          "options": ["--baseline", "--max-byte-growth", "--max-duration-growth-ms"]
+        },
+        "reopen": { "flags": ["-h", "--help"] },
+        "repo": {
+          "flags": ["-h", "--help"],
+          "subcommands": {
+            "add": { "flags": ["-h", "--help"] },
+            "help": {},
+            "list": { "flags": ["-h", "--help"] },
+            "remove": { "flags": ["-h", "--help"] }
+          }
+        },
+        "scan": { "flags": ["-h", "--help", "--no-cache"] },
+        "show": { "flags": ["-h", "--help", "--json"] }
+      }
+    }
+  }
+}
