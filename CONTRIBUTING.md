@@ -3,7 +3,7 @@
 Use stable Rust and Git, or run `nix-shell` with nixpkgs on your Nix path.
 Run `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`
 and `cargo test --locked --workspace`. CI runs unit tests separately from
-the CLI integration tests on Linux and macOS. The required `Rust CI` check
+the CLI integration tests on Linux and macOS. The required `rust-ci` check
 collects their results and the checks below.
 
 - Dependencies: `cargo audit` checks the lockfile against RustSec.
@@ -18,7 +18,8 @@ update your branch before merging.
 
 ## Releases
 
-After CI passes on `main`, the first release is `v0.1.0`. Subsequent GitHub
+Only pushes to `main` start the release workflow. It runs CI before selecting
+a tag or packaging binaries. The first release is `v0.1.0`. Subsequent GitHub
 release tags follow squash titles since the last stable tag: `fix:` and
 `perf:` bump patch, `feat:` bumps minor, and `!` before the colon bumps major.
 The highest bump wins. Other titles alone skip publication.

@@ -1,8 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
@@ -15,7 +14,7 @@ concurrency:
 
 jobs:
   policy:
-    name: PR title and release policy
+    name: pr-title-and-version-policy
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -34,7 +33,7 @@ jobs:
         run: python3 .github/test_version.py -v
 
   workflows:
-    name: Workflow lint
+    name: workflow-lint
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -49,7 +48,7 @@ jobs:
       - run: shellcheck .github/smoke.sh
 
   audit:
-    name: Dependency audit
+    name: dependency-audit
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -64,7 +63,7 @@ jobs:
         run: '"$RUNNER_TEMP/cargo-audit" audit'
 
   format:
-    name: Formatting
+    name: formatting
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -75,7 +74,7 @@ jobs:
       - run: cargo +stable fmt --all --check
 
   clippy:
-    name: Clippy
+    name: clippy
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -90,7 +89,7 @@ jobs:
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
 
   unit:
-    name: Unit tests
+    name: unit-tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -100,12 +99,16 @@ jobs:
       - run: cargo +stable test --locked --workspace --bins
 
   cli:
-    name: CLI tests (${{ matrix.os }})
+    name: cli-tests-${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+        include:
+          - platform: linux
+            runner: ubuntu-24.04
+          - platform: macos
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - *checkout
@@ -114,7 +117,7 @@ jobs:
       - run: cargo +stable test --locked --workspace --test '*'
 
   build:
-    name: Release build and smoke test
+    name: build-and-smoke-test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -126,7 +129,7 @@ jobs:
 
   # The main ruleset requires this exact name. A skipped check must not pass.
   check:
-    name: Rust CI
+    name: rust-ci
     needs: [policy, workflows, audit, format, clippy, unit, cli, build]
     if: always()
     runs-on: ubuntu-latest
@@ -138,10 +141,3 @@ jobs:
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$JOBS"
           jq -e 'all(.[]; .result == "success")' <<< "$JOBS"
-
-  release:
-    needs: check
-    if: github.event_name == 'push' && needs.check.result == 'success'
-    permissions:
-      contents: write
-    uses: ./.github/workflows/release.yml
