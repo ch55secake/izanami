@@ -38,6 +38,10 @@ Never run a fixture or infer a failure from a missing result.
 against a pinned tree. Keep each rule scoped to one crate or Go module.
 Ambiguous or missing modules must not turn into clean `--check` results.
 
+`states` reports [guarded state changes](docs/states.md) in same-file Rust and
+Go methods. Only explicit rules establish violations. Keep unknown writes
+separate from disallowed transitions and never infer edges from source order.
+
 `docs` checks [Markdown and CLI examples](docs/documentation.md) at `HEAD`.
 Keep `.izanami/help.json` in sync with Clap when changing Izanami commands.
 Never run examples or commands from inspected repositories.

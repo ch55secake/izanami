@@ -9,6 +9,7 @@ mod regressions;
 mod report;
 mod repository;
 mod source;
+mod states;
 
 use clap::{Parser, Subcommand};
 use repository::git;
@@ -43,6 +44,8 @@ enum Command {
     Dependencies(dependencies::Options),
     /// Check local Markdown links and CLI examples against committed help
     Docs(docs::Options),
+    /// Inspect guarded writes to Rust and Go state fields
+    States(states::Options),
     /// Compare Rust and Go implementations across one or more Git roots
     Duplicates {
         #[arg(required = true)]
@@ -115,6 +118,7 @@ fn main() -> Result<()> {
         Command::Architecture(options) => architecture::run(options),
         Command::Dependencies(options) => dependencies::run(options),
         Command::Docs(options) => docs::run(options),
+        Command::States(options) => states::run(options),
         Command::Duplicates { repositories, json } => duplicates::run(&repositories, json),
         Command::Complexity { repository, json } => one_off(&repository, false, json),
         Command::Findings {
