@@ -23,6 +23,53 @@ pub fn revision(repo: &str) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).trim().into())
 }
 
+pub fn root_paths(path: &str) -> crate::Result<(String, String)> {
+    fn canonical(path: &str) -> crate::Result<String> {
+        std::fs::canonicalize(path)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "Repository root must be UTF-8".into())
+    }
+    let root = canonical(path)?;
+    let top = String::from_utf8(git(&root, &["rev-parse", "--show-toplevel"])?)?;
+    if root != canonical(top.strip_suffix('\n').unwrap_or(&top))? {
+        return Err("Select the root of a Git working tree, not a subdirectory".into());
+    }
+    let common = String::from_utf8(git(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?)?;
+    Ok((
+        root,
+        canonical(common.strip_suffix('\n').unwrap_or(&common))?,
+    ))
+}
+
+pub struct File {
+    pub path: Vec<u8>,
+    pub id: String,
+}
+
+pub fn files(repo: &str, revision: &str) -> io::Result<Vec<File>> {
+    let tree = git(repo, &["ls-tree", "-rz", "--full-tree", revision])?;
+    tree.split(|&b| b == 0)
+        .filter(|r| r.starts_with(b"100"))
+        .map(|record| {
+            let invalid = || io::Error::other("Invalid Git tree entry");
+            let tab = record
+                .iter()
+                .position(|&b| b == b'\t')
+                .ok_or_else(invalid)?;
+            let header = str::from_utf8(&record[..tab]).map_err(|_| invalid())?;
+            let (_, id) = header.rsplit_once(' ').ok_or_else(invalid)?;
+            Ok(File {
+                path: record[tab + 1..].to_vec(),
+                id: id.into(),
+            })
+        })
+        .collect()
+}
+
 // One read-only process for the whole scan, including historical versions.
 pub struct Blobs {
     child: Child,

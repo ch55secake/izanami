@@ -15,6 +15,10 @@ the catalogue; `findings` without a path reads the backlog. Use a temporary
 `IZANAMI_DB` for development. Preserve finding IDs, dismissals and historical
 evidence; incomplete scans must not retire earlier findings.
 
+`duplicates <root>...` is a read-only comparison of function bodies and
+joint edits. Keep exact matches distinct from renamed candidates. Review
+the joint commits before promoting a group into a persistent task.
+
 Use the GitHub issues to plan the catalogue, duplicate detection, architecture
 rules, documentation checks and performance history. Keep analysis local and
 deterministic first. Later, let users send reviewed tasks to Caelum, verify

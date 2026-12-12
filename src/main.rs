@@ -1,4 +1,5 @@
 mod backlog;
+mod duplicates;
 mod report;
 mod repository;
 mod source;
@@ -30,6 +31,13 @@ fn rank<'a>(tree: &'a [u8], history: &[u8]) -> Vec<(&'a [u8], usize)> {
 enum Command {
     /// Most frequently changed files
     Hotspots { repository: String },
+    /// Compare Rust and Go implementations across one or more Git roots
+    Duplicates {
+        #[arg(required = true)]
+        repositories: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Measure Rust and Go functions without saving a scan
     Complexity {
         repository: String,
@@ -79,6 +87,7 @@ enum Repo {
 fn main() -> Result<()> {
     match Command::parse() {
         Command::Hotspots { repository } => hotspots(&repository),
+        Command::Duplicates { repositories, json } => duplicates::run(&repositories, json),
         Command::Complexity { repository, json } => one_off(&repository, false, json),
         Command::Findings {
             repository: Some(path),
