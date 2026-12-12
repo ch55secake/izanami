@@ -1,9 +1,13 @@
+mod backlog;
 mod report;
 mod repository;
 mod source;
 
+use clap::{Parser, Subcommand};
 use repository::git;
 use std::collections::HashMap;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn rank<'a>(tree: &'a [u8], history: &[u8]) -> Vec<(&'a [u8], usize)> {
     let mut counts: HashMap<_, _> = tree
@@ -21,39 +25,100 @@ fn rank<'a>(tree: &'a [u8], history: &[u8]) -> Vec<(&'a [u8], usize)> {
     rows
 }
 
-const USAGE: &str = "Usage:
-  izanami hotspots <repository>             Most frequently changed files
-  izanami complexity <repository> [--json] Rust and Go function measurements
-  izanami findings <repository> [--json]   Prioritised maintenance candidates";
+#[derive(Parser)]
+#[command(about = "Evidence-backed maintenance tasks across local Git repositories")]
+enum Command {
+    /// Most frequently changed files
+    Hotspots { repository: String },
+    /// Measure Rust and Go functions without saving a scan
+    Complexity {
+        repository: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read the saved backlog, or run a one-off report for a path
+    Findings {
+        repository: Option<String>,
+        #[arg(long)]
+        json: bool,
+        /// Include dismissed candidates in the saved backlog
+        #[arg(long, conflicts_with = "repository")]
+        all: bool,
+    },
+    /// Manage explicitly selected local repositories
+    #[command(subcommand)]
+    Repo(Repo),
+    /// Register and scan a Git root, or refresh all registered repositories
+    Scan { repository: Option<String> },
+    /// Inspect evidence and previous occurrences
+    Show {
+        id: i64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Hide a finding across scans
+    Dismiss {
+        id: i64,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Remove a dismissal
+    Reopen { id: i64 },
+}
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args == ["--help"] || args == ["-h"] {
-        println!("{USAGE}");
-        return Ok(());
-    }
-    let [command, repo, options @ ..] = args.as_slice() else {
-        return Err(USAGE.into());
-    };
-    if !matches!(command.as_str(), "hotspots" | "complexity" | "findings")
-        || !(options.is_empty() || (command != "hotspots" && options == ["--json"]))
-    {
-        return Err(USAGE.into());
-    }
-    let head = String::from_utf8(git(repo, &["rev-parse", "--verify", "HEAD^{commit}"])?)?;
-    let revision = head.trim();
-    if command != "hotspots" {
-        let report = report::scan(repo, revision, command == "findings")?;
-        if options.is_empty() {
-            report.print();
-        } else {
-            println!("{}", serde_json::to_string_pretty(&report)?);
+#[derive(Subcommand)]
+enum Repo {
+    /// Register a Git working tree
+    Add { repository: String },
+    /// Stop tracking a repository by catalogue ID, preserving its history
+    Remove { id: i64 },
+    /// List registered roots and their latest scans
+    List,
+}
+
+fn main() -> Result<()> {
+    match Command::parse() {
+        Command::Hotspots { repository } => hotspots(&repository),
+        Command::Complexity { repository, json } => one_off(&repository, false, json),
+        Command::Findings {
+            repository: Some(path),
+            json,
+            ..
+        } => one_off(&path, true, json),
+        Command::Findings {
+            repository: None,
+            json,
+            all,
+        } => backlog::open()?.list(all, json),
+        Command::Repo(Repo::Add { repository }) => {
+            let repo = backlog::open()?.register(&repository)?;
+            println!("Registered {}", repo.root);
+            Ok(())
         }
-        return Ok(());
+        Command::Repo(Repo::List) => backlog::open()?.repositories(),
+        Command::Repo(Repo::Remove { id }) => backlog::open()?.remove(id),
+        Command::Scan { repository } => backlog::open()?.scan(repository.as_deref()),
+        Command::Show { id, json } => backlog::open()?.show(id, json),
+        Command::Dismiss { id, reason } => backlog::open()?.review(id, Some(reason.trim())),
+        Command::Reopen { id } => backlog::open()?.review(id, None),
     }
+}
+
+fn one_off(repo: &str, findings: bool, json: bool) -> Result<()> {
+    let report = report::scan(repo, &repository::revision(repo)?, findings)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        report.print();
+    }
+    Ok(())
+}
+
+fn hotspots(repo: &str) -> Result<()> {
+    let revision = repository::revision(repo)?;
     let tree = git(
         repo,
-        &["ls-tree", "-rz", "--full-tree", "--name-only", revision],
+        &["ls-tree", "-rz", "--full-tree", "--name-only", &revision],
     )?;
     let history = git(
         repo,
@@ -65,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--format=",
             "--name-only",
             "-z",
-            revision,
+            &revision,
         ],
     )?;
     println!("COMMITS  PATH (90 days)");

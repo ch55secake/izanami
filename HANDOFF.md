@@ -10,8 +10,13 @@ and `findings` combines complexity with function edits. See README.md for the
 initial thresholds and limitations. Review the top results against real
 projects and stable controls before adjusting the selection policy.
 
+`scan <root>` registers and saves a repository in SQLite. `scan` refreshes
+the catalogue; `findings` without a path reads the backlog. Use a temporary
+`IZANAMI_DB` for development. Preserve finding IDs, dismissals and historical
+evidence; incomplete scans must not retire earlier findings.
+
 Use the GitHub issues to plan the catalogue, duplicate detection, architecture
 rules, documentation checks and performance history. Keep analysis local and
 deterministic first. Later, let users send reviewed tasks to Caelum, verify
-changes with Nova and review PRs in Glance. Discuss the finding format and
-prioritisation with the user before adding persistence or a dashboard.
+changes with Nova and review PRs in Glance. Discuss the saved backlog and
+prioritisation with the user before adding a dashboard.

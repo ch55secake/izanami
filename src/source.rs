@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Parser};
 
 #[derive(Clone, Copy)]
@@ -40,7 +40,7 @@ impl Language {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Function {
     pub name: String,
     pub start: usize,
@@ -50,7 +50,7 @@ pub struct Function {
     pub metrics: Metrics,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct Metrics {
     pub cognitive: usize,
     pub cyclomatic: usize,
@@ -61,9 +61,9 @@ pub struct Metrics {
     pub code_lines: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Scope {
-    pub kind: &'static str,
+    pub kind: String,
     pub start: usize,
     pub end: usize,
 }
@@ -86,13 +86,13 @@ fn review_scope(node: Node, source: &str) -> Scope {
         let start = scope.start_position().row + 1;
         // A Go case can include the newline before the next case.
         return Scope {
-            kind,
+            kind: kind.into(),
             start,
             end: start + source[scope.byte_range()].trim_end().lines().count() - 1,
         };
     }
     Scope {
-        kind: "control flow",
+        kind: "control flow".into(),
         start: node.start_position().row + 1,
         end: node.end_position().row + 1,
     }
