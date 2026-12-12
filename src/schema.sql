@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS occurrences (
     evidence TEXT NOT NULL,
     PRIMARY KEY (finding, scan)
 );
+CREATE INDEX IF NOT EXISTS occurrences_by_scan ON occurrences(scan);
 
 -- Disposable, shared across repositories. No source text or scan state.
 CREATE TABLE IF NOT EXISTS blob_cache (

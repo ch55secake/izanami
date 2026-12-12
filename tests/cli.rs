@@ -925,6 +925,127 @@ fn backlog_preserves_review_state_and_revision_evidence() {
 }
 
 #[test]
+fn dashboard_shares_ranked_evidence_and_guards_review_decisions() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::{Child, Stdio};
+    use std::time::Duration;
+
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("backlog.sqlite3");
+    let repo = temp.path().join("project");
+    fs::create_dir(&repo).unwrap();
+    seed(&repo);
+    cli(&db, &["scan", repo.to_str().unwrap()]);
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_izanami"))
+            .env("IZANAMI_DB", &db)
+            .args(["dashboard", "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut url = String::new();
+    BufReader::new(server.0.stdout.take().unwrap())
+        .read_line(&mut url)
+        .unwrap();
+    let origin = url.trim();
+    assert!(origin.starts_with("http://127.0.0.1:"));
+    let host = origin.strip_prefix("http://").unwrap();
+    let request = |path: &str, authority: &str, source: &str, body: &str, status: u16| {
+        let mut socket = TcpStream::connect(host).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let method = if body.is_empty() { "GET" } else { "POST" };
+        write!(
+            socket,
+            "{method} {path} HTTP/1.0\r\nHost: {authority}\r\nOrigin: {source}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(
+            headers.starts_with(&format!("HTTP/1.0 {status} ")),
+            "{response}"
+        );
+        body.to_owned()
+    };
+    let read =
+        |path| -> Value { serde_json::from_str(&request(path, host, origin, "", 200)).unwrap() };
+    let post = |payload: &Value, status| {
+        request("/api/review", host, origin, &payload.to_string(), status);
+    };
+    let initial = read("/api/backlog");
+    let entries: Value = serde_json::from_str(&cli(&db, &["findings", "--all", "--json"])).unwrap();
+    assert_eq!(initial["findings"], entries);
+    assert_eq!(initial["repositories"][0]["scans"][0]["hotspots"], 1);
+    let id = entries[0]["id"].as_i64().unwrap();
+    let snapshot = &initial["repositories"][0]["snapshot"];
+    let history = format!("/api/history/{id}");
+    let detail: Value =
+        serde_json::from_str(&cli(&db, &["show", &id.to_string(), "--json"])).unwrap();
+    assert_eq!(read(&history), detail["history"]);
+    let mut dismiss =
+        serde_json::json!({"action":"dismiss","id":id,"snapshot":snapshot,"reason":"   "});
+    post(&dismiss, 400);
+    dismiss["reason"] = "intentional".into();
+    request("/api/backlog", "example.org", origin, "", 403);
+    request(
+        "/api/review",
+        host,
+        "https://example.org",
+        &dismiss.to_string(),
+        403,
+    );
+    post(&dismiss, 200);
+    assert_eq!(cli(&db, &["findings", "--json"]).trim(), "[]");
+    assert_eq!(
+        read("/api/backlog")["repositories"][0]["scans"][0]["hotspots"],
+        1
+    );
+    let mut reopen =
+        serde_json::json!({"action":"reopen","id":id,"snapshot":snapshot,"previous":"intentional"});
+    cli(
+        &db,
+        &["dismiss", &id.to_string(), "--reason", "new decision"],
+    );
+    post(&reopen, 409);
+    assert_eq!(
+        read("/api/backlog")["findings"][0]["dismissal"],
+        "new decision"
+    );
+    reopen["previous"] = "new decision".into();
+    post(&reopen, 200);
+    assert_eq!(read("/api/backlog")["findings"], entries);
+
+    fs::write(repo.join("lib.rs"), "fn busy(").unwrap();
+    git(&repo, &["commit", "-qam", "partial"], 0);
+    cli(&db, &["scan"]);
+    let updated = read("/api/backlog");
+    assert_eq!(updated["findings"][0]["stale"], true);
+    assert_eq!(updated["repositories"][0]["scans"][0]["partial"], true);
+    assert_eq!(updated["repositories"][0]["scans"][1]["hotspots"], 1);
+    post(&dismiss, 409);
+    dismiss["snapshot"] = updated["repositories"][0]["snapshot"].clone();
+    cli(&db, &["repo", "remove", "1"]);
+    assert_eq!(read("/api/backlog")["repositories"], serde_json::json!([]));
+    request(&history, host, origin, "", 404);
+    post(&dismiss, 409);
+}
+
+#[test]
 fn catalogue_isolates_repositories_and_continues_after_a_failed_scan() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("backlog.sqlite3");

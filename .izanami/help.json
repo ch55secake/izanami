@@ -9,6 +9,7 @@
           "options": ["--rules"]
         },
         "complexity": { "flags": ["-h", "--help", "--json"] },
+        "dashboard": { "flags": ["-h", "--help"], "options": ["--port"] },
         "dependencies": {
           "flags": ["-h", "--help", "--complete", "--json", "--save"],
           "options": ["--features", "--manifest", "--revision", "--target", "--tool"]

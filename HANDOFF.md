@@ -17,6 +17,11 @@ evidence; incomplete scans must not retire earlier findings.
 Saved scans cache per-blob measurements and fingerprints, never history or
 rankings. Compare a warm scan with `scan --no-cache` when changing analysis.
 
+`dashboard` serves the saved backlog on loopback. Keep its ordering and
+evidence in sync with `findings --all --json` and `show <id> --json`.
+Refresh reads SQLite. Check the snapshot and prior decision before writing a
+review. History counts source observations, including dismissed findings.
+
 `duplicates <root>...` is a read-only comparison of function bodies and
 joint edits. Keep exact matches distinct from renamed candidates. Review
 the joint commits before promoting a group into a persistent task.
@@ -40,5 +45,5 @@ Never run examples or commands from inspected repositories.
 Use the GitHub issues to plan the catalogue, duplicate detection, architecture
 rules, documentation checks and performance history. Keep analysis local and
 deterministic first. Later, let users send reviewed tasks to Caelum, verify
-changes with Nova and review PRs in Glance. Discuss the saved backlog and
-prioritisation with the user before adding a dashboard.
+changes with Nova and review PRs in Glance. Discuss backlog quality and
+prioritisation with the user before expanding the queue.
