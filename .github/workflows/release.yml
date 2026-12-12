@@ -1,12 +1,18 @@
 name: Release
-on: workflow_call
+on:
+  push:
+    branches: [main]
 
 concurrency: release
 permissions:
   contents: read
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   version:
+    needs: ci
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.next.outputs.tag }}
@@ -19,11 +25,20 @@ jobs:
         run: python3 .github/version.py >> "$GITHUB_OUTPUT"
 
   build:
+    name: build-${{ matrix.target }}
     needs: version
     if: needs.version.outputs.tag != ''
     strategy:
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        include:
+          - target: linux-x86-64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            runner: macos-15
+          - target: macos-x86-64
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -35,7 +50,7 @@ jobs:
         run: |
           rustup update stable --no-self-update
           cargo +stable build --release --locked
-          target/release/izanami hotspots .
+          bash .github/smoke.sh
           host=$(rustc +stable -vV | awk '/^host:/ {print $2}')
           tar -czf "izanami-$TAG-$host.tar.gz" -C target/release izanami
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

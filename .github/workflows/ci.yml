@@ -1,20 +1,25 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  check:
-    name: Rust CI
+  policy:
+    name: pr-title-and-version-policy
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Check PR title
@@ -24,16 +29,115 @@ jobs:
         run: |
           pattern='^(feat|fix|build|chore|ci|docs|perf|refactor|revert|style|test)(\([^)]+\))?!?: .+'
           [[ "$TITLE" =~ $pattern ]] || { echo 'Use a Conventional Commit title'; exit 1; }
-      - run: rustup update stable --no-self-update
-      - run: rustup component add --toolchain stable rustfmt clippy
-      - run: cargo +stable fmt --all --check
-      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo +stable test --locked --workspace
-      - run: cargo +stable build --locked --release
+      - name: Test release tag selection
+        run: python3 .github/test_version.py -v
 
-  release:
-    needs: check
-    if: github.event_name == 'push'
-    permissions:
-      contents: write
-    uses: ./.github/workflows/release.yml
+  workflows:
+    name: workflow-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - name: Install actionlint
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -
+          tar -xzf actionlint.tar.gz actionlint
+      - run: '"$RUNNER_TEMP/actionlint"'
+      - run: shellcheck .github/smoke.sh
+
+  audit:
+    name: dependency-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - name: Install cargo-audit
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o audit.tgz https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
+          echo 'b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  audit.tgz' | sha256sum -c -
+          tar -xzf audit.tgz --strip-components=1 cargo-audit-x86_64-unknown-linux-gnu-v0.23.0/cargo-audit
+      - name: Check Cargo.lock against RustSec
+        run: '"$RUNNER_TEMP/cargo-audit" audit'
+
+  format:
+    name: formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - &stable
+        run: rustup update stable --no-self-update
+      - run: rustup component add --toolchain stable rustfmt
+      - run: cargo +stable fmt --all --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *stable
+      - run: rustup component add --toolchain stable clippy
+      - &rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+
+  unit:
+    name: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *stable
+      - *rust-cache
+      - run: cargo +stable test --locked --workspace --bins
+
+  cli:
+    name: cli-tests-${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-24.04
+          - platform: macos
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *stable
+      - *rust-cache
+      - run: cargo +stable test --locked --workspace --test '*'
+
+  build:
+    name: build-and-smoke-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *stable
+      - *rust-cache
+      - run: cargo +stable build --locked --release
+      - run: bash .github/smoke.sh
+
+  # The main ruleset requires this exact name. A skipped check must not pass.
+  check:
+    name: rust-ci
+    needs: [policy, workflows, audit, format, clippy, unit, cli, build]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every job to pass
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$JOBS"
+          jq -e 'all(.[]; .result == "success")' <<< "$JOBS"
