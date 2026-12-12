@@ -38,7 +38,11 @@
           }
         },
         "scan": { "flags": ["-h", "--help", "--no-cache"] },
-        "show": { "flags": ["-h", "--help", "--json"] }
+        "show": { "flags": ["-h", "--help", "--json"] },
+        "states": {
+          "flags": ["-h", "--help", "--check", "--json"],
+          "options": ["--rules"]
+        }
       }
     }
   }

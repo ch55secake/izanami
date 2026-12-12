@@ -80,6 +80,7 @@ to `~/.local/share/izanami/backlog.sqlite3`. Set `IZANAMI_DB` to choose another 
 | `izanami complexity <repo>` | Function-level complexity, nesting, size and parameter counts |
 | `izanami duplicates <repo>...` | Matching implementations within or across repositories and their joint edits |
 | `izanami architecture <repo>` | Dependency paths that violate [explicit module boundaries](docs/architecture.md) |
+| `izanami states <repo>` | Guarded writes to Rust and Go state fields and violations of [transition rules](docs/states.md) |
 | `izanami docs <repo>` | Broken Markdown links and [outdated CLI examples](docs/documentation.md) |
 
 These commands leave the saved backlog untouched. All except `hotspots`

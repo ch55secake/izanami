@@ -153,6 +153,243 @@ fn commit_fixture(repo: &Path, files: &[(&str, &str)]) {
 }
 
 #[test]
+fn states_checks_committed_rust_guards_and_terminal_states() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let db = repo.join("unused.sqlite3");
+    let source = r#"enum Phase { Idle, Sending(u64), Done { ok: bool } }
+struct Job { phase: Phase }
+impl Job {
+    fn advance(&mut self) {
+        match self.phase {
+            Phase::Idle => self.phase = Phase::Sending(1),
+            Phase::Sending(_) => { self.phase = Phase::Done { ok: true }; }
+            Phase::Done { .. } => {}
+        }
+    }
+    fn retry(&mut self) {
+        if let Phase::Done { ok: false } = &self.phase {
+            self.phase = Phase::Idle;
+        }
+    }
+    #[cfg(test)]
+    fn fake(&mut self) { self.phase = Phase::Idle; }
+}"#;
+    let mut policy = serde_json::json!({"machines":[{
+        "path":"src/job.rs","owner":"Job","field":"phase","type":"Phase",
+        "transitions":[{"from":"Idle","to":["Sending"]},
+                       {"from":"Sending","to":["Done"]},{"from":"Done","to":[]}]
+    }]});
+    commit_fixture(
+        repo,
+        &[
+            ("src/job.rs", source),
+            (".izanami/states.json", &policy.to_string()),
+            ("src/other.rs", "enum Phase { Unrelated }"),
+            ("broken.rs", "fn broken("),
+        ],
+    );
+    let path = repo.to_str().unwrap();
+    fs::write(repo.join("src/job.rs"), "").unwrap();
+    policy["machines"][0]["transitions"][2]["to"] = serde_json::json!(["Idle"]);
+    let local = repo.join(".izanami/states.json");
+    fs::write(&local, policy.to_string()).unwrap();
+    let checked = run(&db, &["states", path, "--json", "--check"]);
+    assert!(!checked.status.success());
+    let result: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(result["revision"], git(repo, &["rev-parse", "HEAD"], 0));
+    assert_eq!(result["diagnostics"], serde_json::json!([]));
+    let writes = result["machines"][0]["writes"].as_array().unwrap();
+    assert_eq!(writes.len(), 3);
+    assert_eq!(writes[0]["to"], "Sending");
+    assert_eq!(writes[1]["to"], "Done");
+    assert_eq!(writes[2]["guard_line"], 12);
+    assert_eq!(result["violations"].as_array().unwrap().len(), 1);
+    assert_eq!(result["violations"][0]["line"], 13);
+    assert!(
+        result["violations"][0]["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("Done -> Idle")
+    );
+    cli(
+        &db,
+        &[
+            "states",
+            path,
+            "--rules",
+            local.to_str().unwrap(),
+            "--check",
+        ],
+    );
+    assert!(!db.exists());
+}
+
+#[test]
+fn states_discovers_go_receivers_and_separates_unknown_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let db = repo.join("unused.sqlite3");
+    let source = r#"package jobs
+type Mode int
+const (
+    Idle Mode = iota
+    Busy
+    Done
+)
+type Worker struct { mode Mode }
+func (w *Worker) step(next Mode) {
+    switch w.mode {
+    case Idle: w.mode = Busy
+    case Busy: w.mode = Done
+    }
+    if w.mode == Done {
+        w.mode = Idle
+        w.mode = next
+    }
+    if w.mode != Done { w.mode = Busy }
+}
+func (w *Worker) shadow(Busy Mode) {
+    if w.mode == Done { w.mode = Busy }
+}
+func (w *Worker) indirect() {
+    if w.mode == Done { w.reset(); w.mode = Busy }
+}
+func (w *Worker) cascade() {
+    switch w.mode {
+    case Busy: fallthrough
+    case Done: w.mode = Busy
+    }
+}
+"#;
+    commit_fixture(
+        repo,
+        &[
+            ("job.go", source),
+            ("job_test.go", source),
+            ("vendor/bin.go", source),
+        ],
+    );
+    let path = repo.to_str().unwrap();
+    let args = ["states", path, "--json"];
+    let json = cli(&db, &args);
+    assert_eq!(json, cli(&db, &args));
+    let report: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["configured"], false);
+    assert_eq!(report["machines"].as_array().unwrap().len(), 1);
+    let machine = &report["machines"][0];
+    assert_eq!(
+        machine["states"],
+        serde_json::json!({"Idle":4,"Busy":5,"Done":6})
+    );
+    let writes = &machine["writes"];
+    assert_eq!(writes[0]["from"], "Idle");
+    assert_eq!(writes[1]["from"], "Busy");
+    assert_eq!(writes[2]["from"], "Done");
+    assert_eq!(writes[2]["to"], "Idle");
+    assert!(writes[3]["from"].is_null() && writes[3]["to"].is_null());
+    assert!(writes[4]["from"].is_null());
+    assert_eq!(report["violations"], serde_json::json!([]));
+    assert!(writes[5]["to"].is_null());
+    assert!(writes[6]["from"].is_null());
+    assert!(writes[7]["from"].is_null());
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+    assert!(
+        report["diagnostics"][0]
+            .as_str()
+            .unwrap()
+            .contains("16, 18, 21, 24, 29")
+    );
+    assert!(!run(&db, &["states", path, "--check"]).status.success());
+    let policy = serde_json::json!({"machines":[{
+        "path":"job.go","owner":"Worker","field":"mode","type":"Mode",
+        "transitions":[{"from":"Idle","to":["Busy"]},{"from":"Busy","to":["Done"]},{"from":"Done","to":["Idle"]}]
+    }]});
+    fs::write(repo.join("rules.json"), policy.to_string()).unwrap();
+    let checked = run(
+        &db,
+        &[
+            "states",
+            path,
+            "--check",
+            "--rules",
+            repo.join("rules.json").to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(!checked.status.success());
+    let checked: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(checked["violations"], serde_json::json!([]));
+    assert_eq!(checked["diagnostics"], report["diagnostics"]);
+}
+
+#[test]
+fn states_rejects_invalid_policies_and_reports_type_drift_and_gaps() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let db = repo.join("unused.sqlite3");
+    commit_fixture(
+        repo,
+        &[
+            (
+                "lib.rs",
+                r#"enum Phase { A, C }
+struct Job { state: Phase }
+impl Job {
+    fn reset(&mut self) {
+        if self.state == Phase::C { self.state = Phase::A; }
+    }
+}"#,
+            ),
+            ("bad.rs", "enum S {"),
+            (
+                "ambiguous.rs",
+                r#"enum Phase { A, B }
+struct Job {
+    #[cfg(unix)] state: Phase,
+    #[cfg(not(unix))] state: String,
+}"#,
+            ),
+        ],
+    );
+    let file = repo.join("rules.json");
+    let check = |rule: &Value| {
+        fs::write(&file, serde_json::json!({"machines":[rule]}).to_string()).unwrap();
+        let output = run(
+            &db,
+            &[
+                "states",
+                repo.to_str().unwrap(),
+                "--check",
+                "--rules",
+                file.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        assert!(!output.status.success());
+        output.stdout
+    };
+    let mut rule = serde_json::json!({"path":"lib.rs","owner":"Job","field":"state","type":"Phase",
+        "transitions":[{"from":"A","to":["B"]},{"from":"B","to":[]}]});
+    let drift: Value = serde_json::from_slice(&check(&rule)).unwrap();
+    assert_eq!(drift["violations"].as_array().unwrap().len(), 2);
+    assert_eq!(drift["machines"][0]["writes"][0]["from"], "C");
+    rule["type"] = "Other".into();
+    let changed: Value = serde_json::from_slice(&check(&rule)).unwrap();
+    assert_eq!(changed["violations"][0]["line"], 2);
+    for file in ["bad.rs", "missing.rs", "ambiguous.rs"] {
+        rule["path"] = file.into();
+        let gap: Value = serde_json::from_slice(&check(&rule)).unwrap();
+        assert!(gap["diagnostics"][0].is_string());
+        assert_eq!(gap["violations"], serde_json::json!([]));
+    }
+    rule["transitions"][0]["to"] = serde_json::json!(["Typo"]);
+    assert!(check(&rule).is_empty());
+    rule["transitions"][1]["from"] = "A".into();
+    assert!(check(&rule).is_empty());
+}
+
+#[test]
 fn docs_resolves_committed_markdown_paths_and_anchors_at_the_editable_line() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path();
