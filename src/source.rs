@@ -113,7 +113,7 @@ fn is_function(node: Node) -> bool {
     )
 }
 
-fn test_attribute(node: Node, source: &str) -> bool {
+pub(crate) fn test_attribute(node: Node, source: &str) -> bool {
     let mut previous = node.prev_named_sibling();
     while let Some(attr) = previous {
         match attr.kind() {
@@ -285,22 +285,21 @@ pub(crate) fn walk_function(node: Node, mut visit: impl FnMut(Node, usize) -> us
     }
 }
 
-pub(crate) fn functions(
-    parser: &mut Parser,
-    language: Language,
-    bytes: &[u8],
-    mut visit: impl FnMut(Node, String, &str),
-) -> Option<()> {
-    let source = str::from_utf8(bytes).ok()?;
-    if source.lines().take(12).any(|line| {
+pub(crate) fn generated(source: &str) -> bool {
+    source.lines().take(12).any(|line| {
         let line = line.to_ascii_lowercase();
         let line = line.trim_start();
         (line.starts_with("//") || line.starts_with("/*") || line.starts_with('*'))
             && (line.contains("@generated")
                 || (line.contains("generated") && line.contains("do not edit")))
-    }) {
-        return Some(());
-    }
+    })
+}
+
+pub(crate) fn syntax(
+    parser: &mut Parser,
+    language: Language,
+    source: &str,
+) -> Option<tree_sitter::Tree> {
     let grammar = match language {
         Language::Rust => tree_sitter_rust::LANGUAGE,
         Language::Go => tree_sitter_go::LANGUAGE,
@@ -308,10 +307,21 @@ pub(crate) fn functions(
     parser
         .set_language(&grammar.into())
         .expect("compatible grammar");
-    let tree = parser.parse(bytes, None)?;
-    if tree.root_node().has_error() {
-        return None;
+    let tree = parser.parse(source, None)?;
+    (!tree.root_node().has_error()).then_some(tree)
+}
+
+pub(crate) fn functions(
+    parser: &mut Parser,
+    language: Language,
+    bytes: &[u8],
+    mut visit: impl FnMut(Node, String, &str),
+) -> Option<()> {
+    let source = str::from_utf8(bytes).ok()?;
+    if generated(source) {
+        return Some(());
     }
+    let tree = syntax(parser, language, source)?;
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
