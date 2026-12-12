@@ -29,6 +29,10 @@ scope of `--complete`. Keep imports independent of function scan coverage.
 against a pinned tree. Keep each rule scoped to one crate or Go module.
 Ambiguous or missing modules must not turn into clean `--check` results.
 
+`docs` checks [Markdown and CLI examples](docs/documentation.md) at `HEAD`.
+Keep `.izanami/help.json` in sync with Clap when changing Izanami commands.
+Never run examples or commands from inspected repositories.
+
 Use the GitHub issues to plan the catalogue, duplicate detection, architecture
 rules, documentation checks and performance history. Keep analysis local and
 deterministic first. Later, let users send reviewed tasks to Caelum, verify

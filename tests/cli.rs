@@ -141,17 +141,199 @@ fn seed(repo: &Path) {
     }
 }
 
-fn architecture_fixture(repo: &Path, files: &[(&str, &str)], rules: Value) {
+fn commit_fixture(repo: &Path, files: &[(&str, &str)]) {
     git(repo, &["init", "-q"], 0);
     for (name, contents) in files {
         let path = repo.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
+    git(repo, &["add", "."], 0);
+    git(repo, &["commit", "-qm", "fixture"], 0);
+}
+
+#[test]
+fn docs_resolves_committed_markdown_paths_and_anchors_at_the_editable_line() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let db = repo.join("unused.sqlite3");
+    commit_fixture(
+        repo,
+        &[
+            (
+                "docs/guide.md",
+                r#"# Start here
+[here](#start-here) [root](/) [docs](./) [source](../src/main.rs#L100)
+[help](../Help%20File.MARKDOWN?view=1#using-cli-1) [explicit](../Help%20File.MARKDOWN#custom)
+[old](../Help%20File.MARKDOWN#renamed)
+![image](assets/missing.png "example")
+[first][manual] [second][manual]
+[web](https://example.org/nope) [mail](mailto:a@example.org) [cdn](//cdn.example.org/file) <a@example.org>
+`[literal](ignore.md)` <!-- [comment](ignore.md) -->
+
+```md
+[example](ignore.md)
+```
+
+[manual]: ../deleted.md
+"#,
+            ),
+            (
+                "Help File.MARKDOWN",
+                "# Using `cli`\n## Using **CLI**!\n<a name=\"custom\"></a>\n",
+            ),
+            ("src/main.rs", ""),
+        ],
+    );
+    fs::write(repo.join("docs/guide.md"), "").unwrap();
+    fs::write(repo.join("deleted.md"), "").unwrap();
+    let path = repo.to_str().unwrap();
+    let json = cli(&db, &["docs", path, "--json"]);
+    let report: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["revision"], git(repo, &["rev-parse", "HEAD"], 0));
+    assert!(report["fixture"].is_null());
+    assert_eq!(report["documents"], 2);
+    assert_eq!(report["references"], 9);
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3, "{json}");
+    assert_eq!(findings[0]["kind"], "missing-anchor");
+    assert_eq!(findings[0]["line"], 4);
+    assert_eq!(findings[1]["kind"], "missing-path");
+    assert_eq!(findings[1]["line"], 5);
+    assert!(
+        findings[1]["expected"]
+            .as_str()
+            .unwrap()
+            .contains("docs/assets/missing.png")
+    );
+    assert_eq!(findings[2]["line"], 14);
+    assert_eq!(findings[2]["evidence"], "../deleted.md");
+    let checked = run(&db, &["docs", path, "--json", "--check"]);
+    assert!(!checked.status.success());
+    assert_eq!(checked.stdout, json.as_bytes());
+    assert!(!db.exists());
+}
+
+#[test]
+fn docs_matches_versioned_commands_and_renamed_flags_without_running_examples() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let db = repo.join("unused.sqlite3");
+    let fixture = r#"{"version":1,"commands":{"tool":{
+        "options":["--config"],
+        "subcommands":{"repo":{"subcommands":{"list":{
+            "flags":["--json","-j"],"options":["--format"],"renamed":{"--output":"--format"}
+        }}}}
+    }}}"#;
+    let marker = repo.join("executed");
+    let markdown = format!(
+        r#"Use `tool repo delete` or `tool repo list --missing`.
+
+```sh
+$ tool --config "two words" repo list \
+  --output=json --another
+tool repo list --format "--output" -j -- --ignored
+tool repo list --format=json --json # --ignored
+tool repo list --ignored | cat
+tool repo list $(touch "{}") --ignored
+touch "{}"
+other --ignored
+```
+
+```sh ignore
+tool repo list --ignored
+```
+
+```text
+tool repo list --ignored
+```
+"#,
+        marker.display(),
+        marker.display()
+    );
+    commit_fixture(
+        repo,
+        &[("README.md", &markdown), (".izanami/help.json", fixture)],
+    );
+    fs::write(repo.join(".izanami/help.json"), "{}").unwrap();
+    let path = repo.to_str().unwrap();
+    let json = cli(&db, &["docs", path, "--json"]);
+    let report: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["fixture"], ".izanami/help.json");
+    assert_eq!(report["examples"], 5);
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3, "{json}");
+    assert_eq!(findings[0]["kind"], "unknown-command");
+    assert_eq!(findings[0]["line"], 1);
+    assert_eq!(findings[0]["evidence"], "delete");
+    assert_eq!(findings[1]["kind"], "unknown-flag");
+    assert_eq!(findings[1]["evidence"], "--missing");
+    assert_eq!(findings[2]["kind"], "renamed-flag");
+    assert_eq!(findings[2]["path"], "README.md");
+    assert_eq!(findings[2]["line"], 5);
+    assert_eq!(findings[2]["evidence"], "--output");
+    assert_eq!(findings[2]["suggestion"], "Replace --output with --format.");
+    assert!(
+        findings[2]["expected"]
+            .as_str()
+            .unwrap()
+            .contains("tool repo list")
+    );
+    assert!(cli(&db, &["docs", path]).contains("Acceptance:"));
+    assert!(!marker.exists());
+    assert!(!db.exists());
+}
+
+#[test]
+fn docs_check_distinguishes_links_only_from_missing_or_invalid_coverage() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let db = repo.join("unused.sqlite3");
+    commit_fixture(
+        repo,
+        &[
+            ("README.md", "[self](README.md) `tool scan --json`"),
+            (
+                "v1.json",
+                r#"{"version":1,"commands":{"tool":{"subcommands":{"scan":{"flags":["--json"]}}}}}"#,
+            ),
+            ("v2.json", r#"{"version":2,"commands":{"tool":{}}}"#),
+            (
+                "renames.json",
+                r#"{"version":1,"commands":{"tool":{"renamed":{"--old":"--missing"}}}}"#,
+            ),
+        ],
+    );
+    let path = repo.to_str().unwrap();
+    assert!(cli(&db, &["docs", path, "--check"]).contains("Links only"));
+    assert!(
+        cli(&db, &["docs", path, "--fixture", "v1.json", "--check"]).contains("CLI examples: 1")
+    );
+    for bad in ["missing.json", "v2.json", "renames.json"] {
+        let result = run(&db, &["docs", path, "--fixture", bad]);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(bad));
+    }
+    fs::write(repo.join("bad.md"), [0xff]).unwrap();
+    git(repo, &["add", "bad.md"], 0);
+    git(repo, &["commit", "-qm", "unreadable documentation"], 0);
+    let result = run(&db, &["docs", path, "--check", "--json"]);
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(
+        report["diagnostics"][0]
+            .as_str()
+            .unwrap()
+            .contains("bad.md")
+    );
+    assert_eq!(report["findings"], serde_json::json!([]));
+}
+
+fn architecture_fixture(repo: &Path, files: &[(&str, &str)], rules: Value) {
     fs::create_dir(repo.join(".izanami")).unwrap();
     fs::write(repo.join(".izanami/architecture.json"), rules.to_string()).unwrap();
-    git(repo, &["add", "."], 0);
-    git(repo, &["commit", "-qm", "architecture fixture"], 0);
+    commit_fixture(repo, files);
 }
 
 #[test]

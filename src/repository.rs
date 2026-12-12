@@ -48,12 +48,20 @@ pub fn root_paths(path: &str) -> crate::Result<(String, String)> {
 pub struct File {
     pub path: Vec<u8>,
     pub id: String,
+    pub regular: bool,
 }
 
 pub fn files(repo: &str, revision: &str) -> io::Result<Vec<File>> {
+    let mut files = tree(repo, revision)?;
+    files.retain(|f| f.regular);
+    Ok(files)
+}
+
+// Links can point at symlinks and submodules, but only read regular files.
+pub fn tree(repo: &str, revision: &str) -> io::Result<Vec<File>> {
     let tree = git(repo, &["ls-tree", "-rz", "--full-tree", revision])?;
     tree.split(|&b| b == 0)
-        .filter(|r| r.starts_with(b"100"))
+        .filter(|r| !r.is_empty())
         .map(|record| {
             let invalid = || io::Error::other("Invalid Git tree entry");
             let tab = record
@@ -65,6 +73,7 @@ pub fn files(repo: &str, revision: &str) -> io::Result<Vec<File>> {
             Ok(File {
                 path: record[tab + 1..].to_vec(),
                 id: id.into(),
+                regular: record.starts_with(b"100"),
             })
         })
         .collect()

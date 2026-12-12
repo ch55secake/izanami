@@ -10,7 +10,9 @@ collects their results and the checks below.
 - Workflows: `actionlint` and `shellcheck .github/smoke.sh`.
 - Release policy: `python3 .github/test_version.py -v`.
 - Release binary: `cargo build --locked --release` then `bash .github/smoke.sh`
-  from the repository root. The smoke test uses a temporary backlog.
+  from the repository root. The smoke test checks the committed documentation
+  and uses a temporary backlog. Update the [help fixture](.izanami/help.json)
+  when changing commands or flags.
 
 Open a focused PR against `main`. Use Conventional Commits for commits and the
 PR title. The title becomes the squash commit. Resolve review threads and
