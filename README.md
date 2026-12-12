@@ -72,6 +72,9 @@ reports remain independent of SQLite.
 
 ## Review a repository without saving a scan
 
+You can review function hotspots from Git history or
+[import dependency reports](docs/dependencies.md) from Cargo and Go tools.
+
 ```sh
 cargo run --release -- findings ../orbit
 cargo run --release -- findings ../caelum --json
