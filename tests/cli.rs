@@ -142,6 +142,114 @@ fn seed(repo: &Path) {
 }
 
 #[test]
+fn incremental_scans_reuse_history_when_the_candidate_set_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("backlog.sqlite3");
+    let repo = temp.path().join("project");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"], 0);
+    let path = repo.to_str().unwrap();
+    let nested = "if a { if b { if c { work(); } } }\n".repeat(6);
+    let commit = |n: u64, extra: &str| {
+        fs::write(
+            repo.join("lib.rs"),
+            format!("fn busy() {{ {nested} save({n}); }}\nfn rising() {{ {extra} store({n}); }}"),
+        )
+        .unwrap();
+        git(&repo, &["add", "."], 0);
+        git(&repo, &["commit", "-qm", "edit"], 10 - n);
+    };
+    for n in 0..=6 {
+        commit(n, "");
+    }
+    let saved = || -> Value { serde_json::from_str(&cli(&db, &["findings", "--json"])).unwrap() };
+    cli(&db, &["scan", path]);
+    assert_eq!(saved().as_array().unwrap().len(), 1);
+    assert!(cli(&db, &["scan"]).contains("parses: 0)"));
+
+    // Only one new blob, but a second function now needs its full edit history.
+    commit(7, &nested);
+    assert!(cli(&db, &["scan"]).contains("parses: 1)"));
+    let warm = saved();
+    assert_eq!(warm.as_array().unwrap().len(), 2);
+    for entry in warm.as_array().unwrap() {
+        assert_eq!(entry["commits"].as_array().unwrap().len(), 7);
+    }
+    assert!(cli(&db, &["scan", "--no-cache"]).contains("cache hits: 0,"));
+    let detail: Value = serde_json::from_str(&cli(&db, &["show", "1", "--json"])).unwrap();
+    assert_eq!(detail["history"].as_array().unwrap().len(), 2);
+
+    // A historical-only cache entry cannot stand in for current measurements.
+    commit(3, "");
+    assert!(cli(&db, &["scan"]).contains("parses: 1)"));
+    assert_eq!(saved()[0]["name"], "busy");
+    assert!(cli(&db, &["scan"]).contains("parses: 0)"));
+}
+
+#[test]
+fn stale_and_unreadable_cache_rows_are_rebuilt_without_changing_the_backlog() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("backlog.sqlite3");
+    let repo = temp.path().join("project");
+    fs::create_dir(&repo).unwrap();
+    seed(&repo);
+    cli(&db, &["scan", repo.to_str().unwrap()]);
+    cli(&db, &["dismiss", "1", "--reason", "intentional"]);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let current = git(&repo, &["rev-parse", "HEAD:lib.rs"], 0);
+    let parent = git(&repo, &["rev-parse", "HEAD~1:lib.rs"], 0);
+    conn.execute("UPDATE blob_cache SET version=x'00' WHERE oid=?", [current])
+        .unwrap();
+    conn.execute("UPDATE blob_cache SET payload=x'ff' WHERE oid=?", [parent])
+        .unwrap();
+    assert!(cli(&db, &["scan"]).contains("parses: 2)"));
+    assert!(cli(&db, &["scan"]).contains("parses: 0)"));
+    let detail: Value = serde_json::from_str(&cli(&db, &["show", "1", "--json"])).unwrap();
+    assert_eq!(detail["history"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["finding"]["dismissal"], "intentional");
+    assert_eq!(detail["finding"]["active"], true);
+}
+
+#[test]
+fn shared_blobs_reuse_measurements_but_respect_language_and_parse_failures() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("backlog.sqlite3");
+    let rust = temp.path().join("rust");
+    let copy = temp.path().join("copy");
+    fs::create_dir(&rust).unwrap();
+    fs::create_dir(&copy).unwrap();
+    seed(&rust);
+    let root = rust.to_str().unwrap();
+    cli(&db, &["scan", root, "--no-cache"]);
+    assert!(cli(&db, &["scan", root]).contains("parses: 7)"));
+
+    // Same Git objects in a separate checkout. The Go path is deliberately
+    // invalid: a Rust result must not turn it into a successful parse.
+    git(&copy, &["init", "-q"], 0);
+    for n in (0..=6).rev() {
+        let text = git(&rust, &["show", &format!("HEAD~{n}:lib.rs")], 0);
+        fs::write(copy.join("copy.rs"), &text).unwrap();
+        fs::write(copy.join("invalid.go"), &text).unwrap();
+        git(&copy, &["add", "."], 0);
+        git(&copy, &["commit", "-qm", "copy"], n + 1);
+    }
+    for _ in 0..2 {
+        let output = cli(&db, &["scan", copy.to_str().unwrap()]);
+        assert!(output.contains("partial"));
+        assert!(output.contains("parses: 1)"));
+    }
+    let items: Value = serde_json::from_str(&cli(&db, &["findings", "--json"])).unwrap();
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "copy.rs" && f["partial"] == true)
+    );
+}
+
+#[test]
 fn backlog_preserves_review_state_and_revision_evidence() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("data/backlog.sqlite3");

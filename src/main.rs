@@ -1,3 +1,4 @@
+mod analysis;
 mod backlog;
 mod duplicates;
 mod report;
@@ -57,7 +58,12 @@ enum Command {
     #[command(subcommand)]
     Repo(Repo),
     /// Register and scan a Git root, or refresh all registered repositories
-    Scan { repository: Option<String> },
+    Scan {
+        repository: Option<String>,
+        /// Bypass the SQLite analysis cache for this scan
+        #[arg(long)]
+        no_cache: bool,
+    },
     /// Inspect evidence and previous occurrences
     Show {
         id: i64,
@@ -106,7 +112,10 @@ fn main() -> Result<()> {
         }
         Command::Repo(Repo::List) => backlog::open()?.repositories(),
         Command::Repo(Repo::Remove { id }) => backlog::open()?.remove(id),
-        Command::Scan { repository } => backlog::open()?.scan(repository.as_deref()),
+        Command::Scan {
+            repository,
+            no_cache,
+        } => backlog::open()?.scan(repository.as_deref(), !no_cache),
         Command::Show { id, json } => backlog::open()?.show(id, json),
         Command::Dismiss { id, reason } => backlog::open()?.review(id, Some(reason.trim())),
         Command::Reopen { id } => backlog::open()?.review(id, None),
@@ -114,7 +123,8 @@ fn main() -> Result<()> {
 }
 
 fn one_off(repo: &str, findings: bool, json: bool) -> Result<()> {
-    let report = report::scan(repo, &repository::revision(repo)?, findings)?;
+    let mut analysis = analysis::Analysis::open(repo, None)?;
+    let report = report::scan(&mut analysis, &repository::revision(repo)?, findings)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {

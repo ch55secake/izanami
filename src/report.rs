@@ -1,10 +1,10 @@
-use crate::repository::{self, Blobs, Edit, git};
-use crate::source::{self, Function, Language};
+use crate::Result;
+use crate::analysis::Analysis;
+use crate::repository::{self, Edit, git};
+use crate::source::{Function, Language};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::io;
-use tree_sitter::Parser;
 
 const MIN_COMPLEXITY: usize = 30;
 const MIN_EDITS: usize = 6;
@@ -72,10 +72,9 @@ pub fn function_changes<'a>(
     language: Language,
     names: &[&str],
     edits: &'a [Edit],
-    parser: &mut Parser,
-    blobs: &mut Blobs,
+    analysis: &mut Analysis,
     skipped: &mut usize,
-) -> io::Result<Vec<Vec<&'a Edit>>> {
+) -> Result<Vec<Vec<&'a Edit>>> {
     // Keep only the candidate hashes, and only for this file. Consecutive
     // changes often share a blob even when the file has hundreds of revisions.
     let mut versions = HashMap::new();
@@ -83,7 +82,8 @@ pub fn function_changes<'a>(
         if versions.contains_key(id) {
             continue;
         }
-        let hashes = source::fingerprints(parser, language, &blobs.read(id)?, names)
+        let hashes = analysis
+            .fingerprints(id, language, names)?
             .unwrap_or_else(|| {
                 *skipped += 1;
                 vec![None; names.len()]
@@ -110,10 +110,9 @@ fn review_file(
     language: Language,
     functions: Vec<Function>,
     edits: &[Edit],
-    parser: &mut Parser,
-    blobs: &mut Blobs,
+    analysis: &mut Analysis,
     skipped: &mut usize,
-) -> io::Result<Vec<Finding>> {
+) -> Result<Vec<Finding>> {
     let mut counts = HashMap::new();
     for f in &functions {
         *counts.entry(f.name.clone()).or_insert(0) += 1;
@@ -128,7 +127,7 @@ fn review_file(
         return Ok(vec![]);
     }
     let names: Vec<_> = candidates.iter().map(|f| f.name.as_str()).collect();
-    let changes = function_changes(language, &names, edits, parser, blobs, skipped)?;
+    let changes = function_changes(language, &names, edits, analysis, skipped)?;
     let mut findings = Vec::new();
     for (function, changed) in candidates.into_iter().zip(changes) {
         let days = changed.iter().map(|e| e.day).collect::<HashSet<_>>().len();
@@ -160,9 +159,8 @@ fn review_file(
     Ok(findings)
 }
 
-pub fn scan(repo: &str, revision: &str, findings: bool) -> io::Result<Report> {
-    let mut blobs = Blobs::open(repo)?;
-    let mut parser = Parser::new();
+pub fn scan(analysis: &mut Analysis, revision: &str, findings: bool) -> Result<Report> {
+    let repo = analysis.repo;
     let mut skipped_files = vec![];
     let history = if findings {
         repository::history(repo, revision)?
@@ -191,7 +189,7 @@ pub fn scan(repo: &str, revision: &str, findings: bool) -> io::Result<Report> {
         if findings && (edits.len() < MIN_EDITS || active_days(edits) < MIN_DAYS) {
             continue;
         }
-        let Some(functions) = source::parse(&mut parser, language, &blobs.read(&file.id)?) else {
+        let Some(functions) = analysis.measurements(&file.id, language)? else {
             skipped_files.push(path.into_owned());
             continue;
         };
@@ -212,8 +210,7 @@ pub fn scan(repo: &str, revision: &str, findings: bool) -> io::Result<Report> {
                     language,
                     functions,
                     edits,
-                    &mut parser,
-                    &mut blobs,
+                    analysis,
                     skipped_versions,
                 )?);
             }

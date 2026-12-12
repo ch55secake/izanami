@@ -14,6 +14,8 @@ projects and stable controls before adjusting the selection policy.
 the catalogue; `findings` without a path reads the backlog. Use a temporary
 `IZANAMI_DB` for development. Preserve finding IDs, dismissals and historical
 evidence; incomplete scans must not retire earlier findings.
+Saved scans cache per-blob measurements and fingerprints, never history or
+rankings. Compare a warm scan with `scan --no-cache` when changing analysis.
 
 `duplicates <root>...` is a read-only comparison of function bodies and
 joint edits. Keep exact matches distinct from renamed candidates. Review

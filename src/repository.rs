@@ -79,6 +79,8 @@ pub struct Blobs {
 impl Blobs {
     pub fn open(repo: &str) -> io::Result<Self> {
         let mut child = command(repo)
+            // A local replacement must not be cached under the original blob's ID.
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -1,4 +1,5 @@
 use crate::Result;
+use crate::analysis::{Analysis, Stats};
 use crate::report::{self, Finding, Report, Results};
 use crate::repository::{revision, root_paths};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -128,7 +129,7 @@ impl Backlog {
         Ok(())
     }
 
-    pub fn scan(&mut self, path: Option<&str>) -> Result<()> {
+    pub fn scan(&mut self, path: Option<&str>, cache: bool) -> Result<()> {
         let roots = match path {
             Some(path) => vec![self.register(path)?],
             None => self.roots()?,
@@ -140,7 +141,7 @@ impl Backlog {
         }
         let mut failed = 0;
         for repo in roots {
-            if let Err(error) = self.scan_one(&repo) {
+            if let Err(error) = self.scan_one(&repo, cache) {
                 eprintln!("{}: {error}", repo.root);
                 failed += 1;
             }
@@ -151,20 +152,22 @@ impl Backlog {
         Ok(())
     }
 
-    fn scan_one(&mut self, repo: &Repository) -> Result<()> {
+    fn scan_one(&mut self, repo: &Repository, cache: bool) -> Result<()> {
         let (root, common) = root_paths(&repo.root)?;
         if root != repo.root || common != repo.common_dir {
             return Err("Registered working tree changed location".into());
         }
         let head = revision(&root)?;
-        let report = report::scan(&root, &head, true)?;
+        let mut analysis = Analysis::open(&root, cache.then_some(&self.0))?;
+        let report = report::scan(&mut analysis, &head, true)?;
+        let stats = analysis.finish()?;
         if revision(&root)? != head {
             return Err("HEAD moved during analysis; retry the scan".into());
         }
-        self.save(repo, report)
+        self.save(repo, report, stats)
     }
 
-    fn save(&mut self, repo: &Repository, report: Report) -> Result<()> {
+    fn save(&mut self, repo: &Repository, report: Report, stats: Stats) -> Result<()> {
         // A rolling history window can change results even at the same HEAD.
         let digest = blake3::hash(&serde_json::to_vec(&report)?);
         let Results::Findings {
@@ -240,10 +243,12 @@ impl Backlog {
             ""
         };
         println!(
-            "{}  {}  {} detected{status}",
+            "{}  {}  {} detected{status}  (cache hits: {}, parses: {})",
             repo.root,
             report.revision,
-            findings.len()
+            findings.len(),
+            stats.hits,
+            stats.parses,
         );
         Ok(())
     }

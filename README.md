@@ -51,6 +51,25 @@ or `~/.local/share/izanami/backlog.sqlite3`. Set `IZANAMI_DB` to override
 the file location. It stores local paths, Git references, measurements and
 review decisions, not repository contents.
 
+### Incremental scans
+
+`scan` reuses function measurements and token fingerprints from SQLite.
+The cache is shared across registered roots by Git blob ID and language.
+Changes to the source analyser or locked dependencies invalidate old entries.
+Each run still checks the selected revision, reads the rolling Git history
+and ranks findings again. Identical results keep the same snapshot and
+dismissals.
+
+The scan summary shows cache hits and parses. A hit can come from an earlier
+scan or from the current scan (for example, when `HEAD` is also the newest
+historical version). The first scan can take longer as it indexes functions
+that may become candidates later. Only successful analyses are cached, with
+a limit of 20,000 entries and 256 KiB per entry.
+
+Use `izanami scan --no-cache` to bypass cache reads and writes while still
+saving results. One-off `complexity`, `findings <path>` and `duplicates`
+reports remain independent of SQLite.
+
 ## Review a repository without saving a scan
 
 ```sh
