@@ -1,6 +1,6 @@
 use crate::repository::{self, Blobs, Edit, git};
 use crate::source::{self, Function, Language};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -12,15 +12,15 @@ const MIN_DAYS: usize = 3;
 
 #[derive(Serialize)]
 pub struct Report {
-    revision: String,
-    skipped_files: Vec<String>,
+    pub revision: String,
+    pub skipped_files: Vec<String>,
     #[serde(flatten)]
-    results: Results,
+    pub results: Results,
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Results {
+pub enum Results {
     Complexity {
         functions: Vec<Measurement>,
     },
@@ -32,25 +32,36 @@ enum Results {
     },
 }
 
-#[derive(Serialize)]
-struct Measurement {
-    path: String,
+#[derive(Deserialize, Serialize)]
+pub struct Measurement {
+    pub path: String,
     #[serde(flatten)]
-    function: Function,
+    pub function: Function,
 }
 
-#[derive(Serialize)]
-struct Finding {
+#[derive(Deserialize, Serialize)]
+pub struct Finding {
     #[serde(flatten)]
-    subject: Measurement,
-    priority: &'static str,
-    confidence: &'static str,
-    commits: Vec<String>,
-    active_days: usize,
-    reason: &'static str,
-    suggestion: String,
-    acceptance: &'static str,
-    uncertainty: &'static str,
+    pub subject: Measurement,
+    pub priority: String,
+    pub confidence: String,
+    pub commits: Vec<String>,
+    pub active_days: usize,
+    pub reason: String,
+    pub suggestion: String,
+    pub acceptance: String,
+    pub uncertainty: String,
+}
+
+impl Finding {
+    pub fn rank(&self) -> Reverse<(bool, usize, usize, usize)> {
+        Reverse((
+            self.priority == "high",
+            self.active_days,
+            self.commits.len(),
+            self.subject.function.metrics.cognitive,
+        ))
+    }
 }
 
 fn active_days(edits: &[Edit]) -> usize {
@@ -113,20 +124,22 @@ fn review_file(
         let scope = function.metrics.scope.as_ref().unwrap();
         let region = format!("{} at lines {}–{}", scope.kind, scope.start, scope.end);
         let suggestion = if scope.kind == "control flow" {
-            format!("Check whether a guard clause can flatten the {region}.")
+            format!(
+                "Trace the enclosing decisions around the {region} before changing this function."
+            )
         } else {
             format!("Consider extracting the {region} into a named helper.")
         };
         findings.push(Finding {
             subject: Measurement { path: path.into(), function },
-            priority: if high { "high" } else { "medium" },
-            confidence: "medium",
+            priority: if high { "high" } else { "medium" }.into(),
+            confidence: "medium".into(),
             commits: changed.iter().map(|e| e.commit.clone()).collect(),
             active_days: days,
-            reason: "Repeated edits require navigating complex control flow.",
+            reason: "Repeated edits require navigating complex control flow.".into(),
             suggestion,
-            acceptance: "Cover the targeted paths with tests, preserve their behaviour and reduce nesting in the caller.",
-            uncertainty: "Matched by path and qualified name; moves and name reuse can distort counts. Dispatch logic may be intentional.",
+            acceptance: "Cover the targeted paths with tests, preserve their behaviour and reduce nesting in the caller.".into(),
+            uncertainty: "History applies to the whole function, not necessarily the suggested lines. Moves and name reuse can distort counts.".into(),
         });
     }
     Ok(findings)
@@ -201,14 +214,7 @@ pub fn scan(repo: &str, revision: &str, findings: bool) -> io::Result<Report> {
         Results::Complexity { functions } => {
             functions.sort_by_key(|m| Reverse(m.function.metrics.cognitive))
         }
-        Results::Findings { findings, .. } => findings.sort_by_key(|f| {
-            Reverse((
-                f.priority == "high",
-                f.active_days,
-                f.commits.len(),
-                f.subject.function.metrics.cognitive,
-            ))
-        }),
+        Results::Findings { findings, .. } => findings.sort_by_key(Finding::rank),
     }
     Ok(Report {
         revision: revision.into(),

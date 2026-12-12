@@ -18,6 +18,11 @@ pub fn git(repo: &str, args: &[&str]) -> io::Result<Vec<u8>> {
     Ok(result.stdout)
 }
 
+pub fn revision(repo: &str) -> io::Result<String> {
+    let bytes = git(repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    Ok(String::from_utf8_lossy(&bytes).trim().into())
+}
+
 // One read-only process for the whole scan, including historical versions.
 pub struct Blobs {
     child: Child,

@@ -108,3 +108,118 @@ fn one_day_bursts_and_old_work_do_not_fill_the_backlog() {
     assert_eq!(metrics["functions"][0]["cognitive"], 42);
     assert_eq!(report(repo, "findings")["findings"], serde_json::json!([]));
 }
+
+fn run(db: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_izanami"))
+        .env("IZANAMI_DB", db)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn cli(db: &Path, args: &[&str]) -> String {
+    let result = run(db, args);
+    assert!(
+        result.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn seed(repo: &Path) {
+    git(repo, &["init", "-q"], 0);
+    for n in 0..=6 {
+        let cases = "if a { if b { if c { work(); } } }\n".repeat(6);
+        fs::write(
+            repo.join("lib.rs"),
+            format!("fn busy() {{ {cases} save({n}); }}"),
+        )
+        .unwrap();
+        git(repo, &["add", "."], 0);
+        git(repo, &["commit", "-qm", "edit"], 10 - n);
+    }
+}
+
+#[test]
+fn backlog_preserves_review_state_and_revision_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("data/backlog.sqlite3");
+    let repo = temp.path().join("project");
+    fs::create_dir(&repo).unwrap();
+    seed(&repo);
+    let path = repo.to_str().unwrap();
+    cli(&db, &["findings", path, "--json"]);
+    assert!(
+        !db.exists(),
+        "one-off reports must not register repositories"
+    );
+    cli(&db, &["scan", path]);
+    cli(&db, &["scan"]);
+    let list = || -> Value { serde_json::from_str(&cli(&db, &["findings", "--json"])).unwrap() };
+    let before = list();
+    let id = before[0]["id"].to_string();
+    let show = || -> Value { serde_json::from_str(&cli(&db, &["show", &id, "--json"])).unwrap() };
+    assert_eq!(show()["history"].as_array().unwrap().len(), 1);
+    cli(&db, &["dismiss", &id, "--reason", "intentional"]);
+    let file = repo.join("lib.rs");
+    let original = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("// shifted\n{original}")).unwrap();
+    git(&repo, &["commit", "-qam", "shift lines"], 3);
+    cli(&db, &["scan"]);
+    assert_eq!(list(), serde_json::json!([]));
+    let detail = show();
+    assert_eq!(detail["finding"]["dismissal"], "intentional");
+    assert_eq!(detail["history"][0]["evidence"]["start"], 2);
+    assert_eq!(detail["history"][1]["evidence"]["start"], 1);
+    assert_eq!(detail["history"][1]["revision"], before[0]["revision"]);
+    cli(&db, &["reopen", &id]);
+    assert_eq!(list()[0]["id"], before[0]["id"]);
+
+    fs::write(&file, "fn busy(").unwrap();
+    git(&repo, &["commit", "-qam", "parse failure"], 2);
+    cli(&db, &["scan"]);
+    assert_eq!(list()[0]["stale"], true);
+    fs::write(&file, "fn busy() {}").unwrap();
+    git(&repo, &["commit", "-qam", "simplify"], 1);
+    cli(&db, &["scan"]);
+    assert_eq!(list(), serde_json::json!([]));
+    assert_eq!(show()["finding"]["active"], false);
+}
+
+#[test]
+fn catalogue_isolates_repositories_and_continues_after_a_failed_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("backlog.sqlite3");
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    for repo in [&first, &second] {
+        fs::create_dir(repo).unwrap();
+        seed(repo);
+        let path = repo.to_str().unwrap();
+        cli(&db, &["repo", "add", path]);
+        cli(&db, &["repo", "add", &format!("{path}/.")]);
+    }
+    let nested = first.join("nested");
+    fs::create_dir(&nested).unwrap();
+    assert!(
+        !run(&db, &["repo", "add", nested.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert_eq!(cli(&db, &["repo", "list"]).lines().count(), 2);
+    cli(&db, &["scan", first.to_str().unwrap()]);
+    fs::rename(&first, temp.path().join("moved")).unwrap();
+    assert!(!run(&db, &["scan"]).status.success());
+    let results: Value = serde_json::from_str(&cli(&db, &["findings", "--json"])).unwrap();
+    assert_eq!(results.as_array().unwrap().len(), 2);
+    assert_ne!(results[0]["id"], results[1]["id"]);
+    assert_ne!(results[0]["repository"], results[1]["repository"]);
+    let catalogue = cli(&db, &["repo", "list"]);
+    let id = catalogue.split_whitespace().next().unwrap();
+    cli(&db, &["repo", "remove", id]);
+    cli(&db, &["scan"]);
+    let remaining: Value = serde_json::from_str(&cli(&db, &["findings", "--json"])).unwrap();
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_eq!(remaining[0]["id"], results[1]["id"]);
+}

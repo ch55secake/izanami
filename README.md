@@ -2,9 +2,56 @@
 
 Evidence-backed maintenance tasks across your repositories.
 
-## Review maintenance candidates
-
 With stable Rust, Git and a C compiler installed (or inside `nix-shell`):
+
+## Keep a local maintenance backlog
+
+```sh
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+
+izanami repo add ../caelum
+izanami repo add ../orbit
+izanami scan
+izanami repo list
+izanami findings
+```
+
+`scan <path>` registers and scans one Git root. `scan` refreshes all registered
+roots. Each repository is saved independently, so a missing checkout won't
+block the rest. Use `repo remove <repository-id>` to stop tracking a root
+without deleting its history. Register one worktree per local Git repository.
+
+`findings` reads the saved backlog without accessing Git. Use a finding ID
+from that list to review or dismiss a candidate:
+
+```sh
+izanami show 1
+izanami show 1 --json
+izanami dismiss 1 --reason "Intentional dispatch logic"
+izanami findings --all
+izanami reopen 1
+```
+
+The backlog ranks active findings across repositories using the same policy
+as a one-off report. `--all` also includes dismissed items. `--json` returns
+full evidence; `show --json` includes earlier occurrences. Finding IDs and
+dismissals follow the repository, rule, path and qualified function name
+across revisions and line shifts. Renaming the function or moving files can
+create a new ID.
+
+Identical consecutive reports refresh the check time. A changed revision or
+changed evidence creates a new snapshot, including when edits age out of the
+90-day window. A complete scan retires missing candidates; a shallow or
+partially parsed scan retains earlier evidence and marks it stale. Retired
+findings remain available by ID and can return if they qualify again.
+
+The SQLite database defaults to `$XDG_DATA_HOME/izanami/backlog.sqlite3`
+or `~/.local/share/izanami/backlog.sqlite3`. Set `IZANAMI_DB` to override
+the file location. It stores local paths, Git references, measurements and
+review decisions, not repository contents.
+
+## Review a repository without saving a scan
 
 ```sh
 cargo run --release -- findings ../orbit
@@ -12,7 +59,7 @@ cargo run --release -- findings ../caelum --json
 cargo run --release -- complexity ../orbit
 ```
 
-`findings` shows up to five Rust and Go functions worth reviewing, with
+`findings <path>` shows up to five Rust and Go functions worth reviewing, with
 the revision, source range, evidence, uncertainty and a suggested next step.
 `--json` returns every candidate and its supporting commit IDs. An empty
 report is a valid result. Use `complexity` (also available with `--json`)
