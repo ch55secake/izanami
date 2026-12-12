@@ -2,7 +2,15 @@
 
 Use stable Rust and Git, or run `nix-shell` with nixpkgs on your Nix path.
 Run `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`
-and `cargo test --locked --workspace`. Run `actionlint` after workflow changes.
+and `cargo test --locked --workspace`. CI runs unit tests separately from
+the CLI integration tests on Linux and macOS. The required `Rust CI` check
+collects their results and the checks below.
+
+- Dependencies: `cargo audit` checks the lockfile against RustSec.
+- Workflows: `actionlint` and `shellcheck .github/smoke.sh`.
+- Release policy: `python3 .github/test_version.py -v`.
+- Release binary: `cargo build --locked --release` then `bash .github/smoke.sh`
+  from the repository root. The smoke test uses a temporary backlog.
 
 Open a focused PR against `main`. Use Conventional Commits for commits and the
 PR title. The title becomes the squash commit. Resolve review threads and
