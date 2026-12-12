@@ -6,7 +6,7 @@ On Nix, enter `nix-shell` first.
 
 The goal is a prioritised maintenance backlog across selected repositories.
 `hotspots` reports file activity, `complexity` measures Rust and Go functions,
-and `findings` combines complexity with function edits. See README.md for the
+and `findings` combines complexity with function edits. See docs/analysis.md for the
 initial thresholds and limitations. Review the top results against real
 projects and stable controls before adjusting the selection policy.
 
