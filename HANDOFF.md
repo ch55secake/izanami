@@ -1,6 +1,6 @@
-# Refinery
+# Izanami
 
-Work in `~/Projects/refinery`. The first Rust CLI reports Git churn. Run
+Work in `~/Projects/izanami`. The first Rust CLI reports Git churn. Run
 `cargo test` and try `cargo run -- hotspots ../caelum` before extending it.
 On Nix, enter `nix shell nixpkgs#cargo nixpkgs#rustc` first.
 

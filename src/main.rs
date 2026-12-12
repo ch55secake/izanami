@@ -33,10 +33,10 @@ fn rank<'a>(tree: &'a [u8], history: &[u8]) -> Vec<(&'a [u8], usize)> {
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [command, repo] = args.as_slice() else {
-        return Err("Usage: refinery hotspots <repository>".into());
+        return Err("Usage: izanami hotspots <repository>".into());
     };
     if command != "hotspots" {
-        return Err("Usage: refinery hotspots <repository>".into());
+        return Err("Usage: izanami hotspots <repository>".into());
     }
     let tree = git(
         repo,
