@@ -1,13 +1,21 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use tree_sitter::{Node, Parser};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub enum Language {
     Rust,
     Go,
 }
 
 impl Language {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Go => "go",
+        }
+    }
+
     pub fn for_path(path: &str) -> Option<Self> {
         if path.split('/').any(|part| {
             matches!(
@@ -325,9 +333,47 @@ pub(crate) fn functions(
     }
 }
 
-pub fn parse(parser: &mut Parser, language: Language, bytes: &[u8]) -> Option<Vec<Function>> {
-    let mut rows = vec![];
+#[derive(Clone, Copy)]
+pub enum Pass<'a> {
+    Measurements,
+    MeasurementsAndHashes,
+    AllHashes,
+    SelectedHashes(&'a [&'a str]),
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct Summary {
+    pub measurements: Option<Vec<Function>>,
+    fingerprints: HashMap<String, Option<[u8; 32]>>,
+}
+
+impl Summary {
+    pub fn hashes(&self, names: &[&str]) -> Vec<Option<[u8; 32]>> {
+        names
+            .iter()
+            .map(|name| self.fingerprints.get(*name).copied().flatten())
+            .collect()
+    }
+}
+
+pub fn summarize(
+    parser: &mut Parser,
+    language: Language,
+    bytes: &[u8],
+    pass: Pass,
+) -> Option<Summary> {
+    let measure_current = matches!(pass, Pass::Measurements | Pass::MeasurementsAndHashes);
+    let mut summary = Summary {
+        measurements: measure_current.then(Vec::new),
+        ..Summary::default()
+    };
     functions(parser, language, bytes, |node, name, source| {
+        if let Pass::SelectedHashes(names) = pass
+            && !names.contains(&name.as_str())
+        {
+            return;
+        }
+        let mut hash = (!matches!(pass, Pass::Measurements)).then(blake3::Hasher::new);
         let mut metrics = Metrics {
             cyclomatic: 1,
             ..Metrics::default()
@@ -335,61 +381,54 @@ pub fn parse(parser: &mut Parser, language: Language, bytes: &[u8]) -> Option<Ve
         let mut last_line = 0;
         walk_function(node, |current, depth| {
             if current.child_count() == 0 {
-                let line = current.start_position().row + 1;
-                if line > last_line {
-                    metrics.code_lines += 1;
-                    last_line = line;
+                if let Some(hash) = &mut hash {
+                    // Delimit leaf tokens so layout and comments don't count as edits.
+                    let token = &source.as_bytes()[current.byte_range()];
+                    hash.update(&(token.len() as u64).to_le_bytes());
+                    hash.update(token);
+                }
+                if measure_current {
+                    let line = current.start_position().row + 1;
+                    if line > last_line {
+                        metrics.code_lines += 1;
+                        last_line = line;
+                    }
                 }
             }
-            measure(current, source, depth, &mut metrics)
-        });
-        rows.push(Function {
-            name,
-            start: node.start_position().row + 1,
-            end: node.end_position().row + 1,
-            parameters: parameters(node),
-            metrics,
-        });
-    })?;
-    Some(rows)
-}
-
-// Hash only candidates, never re-measure historical complexity. Delimit leaf
-// tokens by length so whitespace and comment edits don't inflate activity.
-pub fn fingerprints(
-    parser: &mut Parser,
-    language: Language,
-    bytes: &[u8],
-    names: &[&str],
-) -> Option<Vec<Option<blake3::Hash>>> {
-    let mut hashes = vec![None; names.len()];
-    let mut seen = vec![false; names.len()];
-    functions(parser, language, bytes, |node, name, source| {
-        let Some(i) = names.iter().position(|&n| n == name) else {
-            return;
-        };
-        if seen[i] {
-            hashes[i] = None; // Ambiguous identity, e.g. conditional Rust impls.
-            return;
-        }
-        seen[i] = true;
-        let mut hash = blake3::Hasher::new();
-        walk_function(node, |current, _| {
-            if current.child_count() == 0 {
-                let token = &source.as_bytes()[current.byte_range()];
-                hash.update(&(token.len() as u64).to_le_bytes());
-                hash.update(token);
+            if measure_current {
+                measure(current, source, depth, &mut metrics)
+            } else {
+                0
             }
-            0
         });
-        hashes[i] = Some(hash.finalize());
+        if let Some(hash) = hash {
+            summary
+                .fingerprints
+                .entry(name.clone())
+                // A repeated qualified name is ambiguous, e.g. conditional Rust impls.
+                .and_modify(|value| *value = None)
+                .or_insert_with(|| Some(hash.finalize().into()));
+        }
+        if let Some(rows) = &mut summary.measurements {
+            rows.push(Function {
+                name,
+                start: node.start_position().row + 1,
+                end: node.end_position().row + 1,
+                parameters: parameters(node),
+                metrics,
+            });
+        }
     })?;
-    Some(hashes)
+    Some(summary)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(parser: &mut Parser, language: Language, code: &[u8]) -> Option<Vec<Function>> {
+        summarize(parser, language, code, Pass::Measurements)?.measurements
+    }
 
     #[test]
     fn rust_qualifies_methods_and_keeps_nested_functions_separate() {
@@ -450,7 +489,14 @@ func (m *Model) Update(a, b int, rest ...int) {
     #[test]
     fn comments_and_layout_do_not_count_as_edits_but_literals_do() {
         let hash = |s: &str| {
-            fingerprints(&mut Parser::new(), Language::Rust, s.as_bytes(), &["read"]).unwrap()[0]
+            summarize(
+                &mut Parser::new(),
+                Language::Rust,
+                s.as_bytes(),
+                Pass::SelectedHashes(&["read"]),
+            )
+            .unwrap()
+            .hashes(&["read"])[0]
         };
         let original = hash("fn read(){ call(\"a b\"); }");
         assert!(original.is_some());

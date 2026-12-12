@@ -1,4 +1,5 @@
 use crate::Result;
+use crate::analysis::Analysis;
 use crate::report::function_changes;
 use crate::repository::{self, Blobs, git};
 use crate::source::{self, Language};
@@ -283,8 +284,7 @@ fn couple(snapshot: &mut Snapshot, groups: &mut [Group]) -> Result<()> {
         *breadth.entry(&edit.commit).or_insert(0) += 1;
     }
     let mut counts = vec![BTreeMap::new(); groups.len()];
-    let mut parser = Parser::new();
-    let mut blobs = Blobs::open(&snapshot.repository)?;
+    let mut analysis = Analysis::open(&snapshot.repository, None)?;
     for (path, subjects) in files {
         let Some(edits) = history.get(path.as_bytes()) else {
             continue;
@@ -294,8 +294,7 @@ fn couple(snapshot: &mut Snapshot, groups: &mut [Group]) -> Result<()> {
             Language::for_path(&path).unwrap(),
             &names,
             edits,
-            &mut parser,
-            &mut blobs,
+            &mut analysis,
             &mut snapshot.skipped_versions,
         )?;
         for ((i, _), changed) in subjects.iter().zip(changes) {

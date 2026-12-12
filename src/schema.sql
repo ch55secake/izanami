@@ -36,3 +36,12 @@ CREATE TABLE IF NOT EXISTS occurrences (
     evidence TEXT NOT NULL,
     PRIMARY KEY (finding, scan)
 );
+
+-- Disposable, shared across repositories. No source text or scan state.
+CREATE TABLE IF NOT EXISTS blob_cache (
+    oid TEXT NOT NULL,
+    language TEXT NOT NULL,
+    version BLOB NOT NULL,
+    payload BLOB NOT NULL,
+    UNIQUE (oid, language)
+);
