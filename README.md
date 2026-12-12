@@ -61,9 +61,10 @@ to `~/.local/share/izanami/backlog.sqlite3`. Set `IZANAMI_DB` to choose another 
 | `izanami hotspots <repo>` | The ten most frequently changed files in the last 90 days |
 | `izanami complexity <repo>` | Function-level complexity, nesting, size and parameter counts |
 | `izanami duplicates <repo>...` | Matching implementations within or across repositories and their joint edits |
+| `izanami architecture <repo>` | Dependency paths that violate [explicit module boundaries](docs/architecture.md) |
 
-These commands leave the saved backlog untouched. Add `--json` to `findings`,
-`complexity` or `duplicates` for the full report.
+These commands leave the saved backlog untouched. All except `hotspots`
+support `--json` for the full report.
 
 See the [analysis reference](docs/analysis.md) for ranking rules and
 limitations, or [contributing](CONTRIBUTING.md) for development and releases.
