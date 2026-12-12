@@ -1,14 +1,14 @@
 # Izanami
 
-Work in `~/Projects/izanami`. The first Rust CLI reports Git churn. Run
-`cargo test` and try `cargo run -- hotspots ../caelum` before extending it.
-On Nix, enter `nix shell nixpkgs#cargo nixpkgs#rustc` first.
+Work in `~/Projects/izanami`. Run `cargo test --locked` and try
+`cargo run --release -- findings ../caelum` before extending the CLI.
+On Nix, enter `nix-shell` first.
 
 The goal is a prioritised maintenance backlog across selected repositories.
-Start by combining change frequency with function complexity for Rust and Go.
-Show the revision, source location, contributing measurements, uncertainty
-and a concrete next step. Compare frequently edited complex functions with
-stable ones. Avoid treating generated files and lockfiles as refactoring tasks.
+`hotspots` reports file activity, `complexity` measures Rust and Go functions,
+and `findings` combines complexity with function edits. See README.md for the
+initial thresholds and limitations. Review the top results against real
+projects and stable controls before adjusting the selection policy.
 
 Use the GitHub issues to plan the catalogue, duplicate detection, architecture
 rules, documentation checks and performance history. Keep analysis local and

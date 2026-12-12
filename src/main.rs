@@ -1,18 +1,9 @@
-use std::collections::HashMap;
-use std::process::Command;
+mod report;
+mod repository;
+mod source;
 
-fn git(repo: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    let result = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .map_err(|err| format!("Cannot run git: {err}"))?;
-    if !result.status.success() {
-        return Err(String::from_utf8_lossy(&result.stderr).trim().to_owned());
-    }
-    Ok(result.stdout)
-}
+use repository::git;
+use std::collections::HashMap;
 
 fn rank<'a>(tree: &'a [u8], history: &[u8]) -> Vec<(&'a [u8], usize)> {
     let mut counts: HashMap<_, _> = tree
@@ -30,17 +21,39 @@ fn rank<'a>(tree: &'a [u8], history: &[u8]) -> Vec<(&'a [u8], usize)> {
     rows
 }
 
-fn main() -> Result<(), String> {
+const USAGE: &str = "Usage:
+  izanami hotspots <repository>             Most frequently changed files
+  izanami complexity <repository> [--json] Rust and Go function measurements
+  izanami findings <repository> [--json]   Prioritised maintenance candidates";
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [command, repo] = args.as_slice() else {
-        return Err("Usage: izanami hotspots <repository>".into());
+    if args == ["--help"] || args == ["-h"] {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let [command, repo, options @ ..] = args.as_slice() else {
+        return Err(USAGE.into());
     };
+    if !matches!(command.as_str(), "hotspots" | "complexity" | "findings")
+        || !(options.is_empty() || (command != "hotspots" && options == ["--json"]))
+    {
+        return Err(USAGE.into());
+    }
+    let head = String::from_utf8(git(repo, &["rev-parse", "--verify", "HEAD^{commit}"])?)?;
+    let revision = head.trim();
     if command != "hotspots" {
-        return Err("Usage: izanami hotspots <repository>".into());
+        let report = report::scan(repo, revision, command == "findings")?;
+        if options.is_empty() {
+            report.print();
+        } else {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        return Ok(());
     }
     let tree = git(
         repo,
-        &["ls-tree", "-rz", "--full-tree", "--name-only", "HEAD"],
+        &["ls-tree", "-rz", "--full-tree", "--name-only", revision],
     )?;
     let history = git(
         repo,
@@ -52,7 +65,7 @@ fn main() -> Result<(), String> {
             "--format=",
             "--name-only",
             "-z",
-            "HEAD",
+            revision,
         ],
     )?;
     println!("COMMITS  PATH (90 days)");
