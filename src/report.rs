@@ -68,6 +68,43 @@ fn active_days(edits: &[Edit]) -> usize {
     edits.iter().map(|e| e.day).collect::<HashSet<_>>().len()
 }
 
+pub fn function_changes<'a>(
+    language: Language,
+    names: &[&str],
+    edits: &'a [Edit],
+    parser: &mut Parser,
+    blobs: &mut Blobs,
+    skipped: &mut usize,
+) -> io::Result<Vec<Vec<&'a Edit>>> {
+    // Keep only the candidate hashes, and only for this file. Consecutive
+    // changes often share a blob even when the file has hundreds of revisions.
+    let mut versions = HashMap::new();
+    for id in edits.iter().flat_map(|e| [&e.before, &e.after]) {
+        if versions.contains_key(id) {
+            continue;
+        }
+        let hashes = source::fingerprints(parser, language, &blobs.read(id)?, names)
+            .unwrap_or_else(|| {
+                *skipped += 1;
+                vec![None; names.len()]
+            });
+        versions.insert(id, hashes);
+    }
+    let mut changes = Vec::new();
+    for (column, _) in names.iter().enumerate() {
+        let changed: Vec<_> = edits
+            .iter()
+            .take_while(|edit| versions[&edit.before][column].is_some())
+            .filter(|edit| {
+                matches!((versions[&edit.before][column], versions[&edit.after][column]),
+                     (Some(a), Some(b)) if a != b)
+            })
+            .collect();
+        changes.push(changed);
+    }
+    Ok(changes)
+}
+
 fn review_file(
     path: &str,
     language: Language,
@@ -90,32 +127,10 @@ fn review_file(
     if candidates.is_empty() {
         return Ok(vec![]);
     }
-
-    // Keep only the candidate hashes, and only for this file. Consecutive
-    // changes often share a blob even when the file has hundreds of revisions.
-    let mut versions = HashMap::new();
     let names: Vec<_> = candidates.iter().map(|f| f.name.as_str()).collect();
-    for id in edits.iter().flat_map(|e| [&e.before, &e.after]) {
-        if versions.contains_key(id) {
-            continue;
-        }
-        let hashes = source::fingerprints(parser, language, &blobs.read(id)?, &names)
-            .unwrap_or_else(|| {
-                *skipped += 1;
-                vec![None; names.len()]
-            });
-        versions.insert(id, hashes);
-    }
+    let changes = function_changes(language, &names, edits, parser, blobs, skipped)?;
     let mut findings = Vec::new();
-    for (column, function) in candidates.into_iter().enumerate() {
-        let changed: Vec<_> = edits
-            .iter()
-            .take_while(|edit| versions[&edit.before][column].is_some())
-            .filter(|edit| {
-                matches!((versions[&edit.before][column], versions[&edit.after][column]),
-                     (Some(a), Some(b)) if a != b)
-            })
-            .collect();
+    for (function, changed) in candidates.into_iter().zip(changes) {
         let days = changed.iter().map(|e| e.day).collect::<HashSet<_>>().len();
         if changed.len() < MIN_EDITS || days < MIN_DAYS {
             continue;
@@ -146,7 +161,6 @@ fn review_file(
 }
 
 pub fn scan(repo: &str, revision: &str, findings: bool) -> io::Result<Report> {
-    let tree = git(repo, &["ls-tree", "-rz", "--full-tree", revision])?;
     let mut blobs = Blobs::open(repo)?;
     let mut parser = Parser::new();
     let mut skipped_files = vec![];
@@ -165,23 +179,19 @@ pub fn scan(repo: &str, revision: &str, findings: bool) -> io::Result<Report> {
     } else {
         Results::Complexity { functions: vec![] }
     };
-    for record in tree.split(|&b| b == 0).filter(|r| r.starts_with(b"100")) {
-        let tab = record.iter().position(|&b| b == b'\t').unwrap();
-        let id = str::from_utf8(&record[..tab])
-            .unwrap()
-            .rsplit(' ')
-            .next()
-            .unwrap();
-        let raw_path = &record[tab + 1..];
-        let path = String::from_utf8_lossy(raw_path);
+    for file in repository::files(repo, revision)? {
+        let path = String::from_utf8_lossy(&file.path);
         let Some(language) = Language::for_path(&path) else {
             continue;
         };
-        let edits = history.get(raw_path).map(Vec::as_slice).unwrap_or_default();
+        let edits = history
+            .get(&file.path)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         if findings && (edits.len() < MIN_EDITS || active_days(edits) < MIN_DAYS) {
             continue;
         }
-        let Some(functions) = source::parse(&mut parser, language, &blobs.read(id)?) else {
+        let Some(functions) = source::parse(&mut parser, language, &blobs.read(&file.id)?) else {
             skipped_files.push(path.into_owned());
             continue;
         };

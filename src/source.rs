@@ -252,12 +252,16 @@ fn measure(node: Node, source: &str, depth: usize, metrics: &mut Metrics) -> usi
 
 // Named inner functions are measured separately. Anonymous closures remain
 // part of the enclosing function. Keep the walk iterative even for deep trees.
-fn walk_function(node: Node, mut visit: impl FnMut(Node, usize) -> usize) {
+// Returns true if we skipped any named inner functions.
+pub(crate) fn walk_function(node: Node, mut visit: impl FnMut(Node, usize) -> usize) -> bool {
     let mut cursor = node.walk();
     let mut depths = vec![0];
+    let mut has_nested = false;
     loop {
         let current = cursor.node();
-        if !(current.is_extra() || (current != node && is_function(current))) {
+        if current != node && is_function(current) {
+            has_nested = true;
+        } else if !current.is_extra() {
             let depth = visit(current, *depths.last().unwrap());
             if cursor.goto_first_child() {
                 depths.push(depth);
@@ -266,14 +270,14 @@ fn walk_function(node: Node, mut visit: impl FnMut(Node, usize) -> usize) {
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
-                return;
+                return has_nested;
             }
             depths.pop();
         }
     }
 }
 
-fn functions(
+pub(crate) fn functions(
     parser: &mut Parser,
     language: Language,
     bytes: &[u8],

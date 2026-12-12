@@ -1,6 +1,6 @@
 use crate::Result;
 use crate::report::{self, Finding, Report, Results};
-use crate::repository::{git, revision};
+use crate::repository::{revision, root_paths};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::Serialize;
 use std::env;
@@ -58,28 +58,6 @@ pub fn open() -> Result<Backlog> {
     db.execute_batch("PRAGMA foreign_keys = ON;")?;
     db.execute_batch(include_str!("schema.sql"))?;
     Ok(Backlog(db))
-}
-
-fn root_paths(path: &str) -> Result<(String, String)> {
-    fn canonical(path: &str) -> Result<String> {
-        std::fs::canonicalize(path)?
-            .into_os_string()
-            .into_string()
-            .map_err(|_| "Repository root must be UTF-8".into())
-    }
-    let root = canonical(path)?;
-    let top = String::from_utf8(git(&root, &["rev-parse", "--show-toplevel"])?)?;
-    if root != canonical(top.strip_suffix('\n').unwrap_or(&top))? {
-        return Err("Select the root of a Git working tree, not a subdirectory".into());
-    }
-    let common = String::from_utf8(git(
-        &root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?)?;
-    Ok((
-        root,
-        canonical(common.strip_suffix('\n').unwrap_or(&common))?,
-    ))
 }
 
 impl Backlog {

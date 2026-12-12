@@ -223,3 +223,165 @@ fn catalogue_isolates_repositories_and_continues_after_a_failed_scan() {
     assert_eq!(remaining.as_array().unwrap().len(), 1);
     assert_eq!(remaining[0]["id"], results[1]["id"]);
 }
+
+#[test]
+fn duplicate_variants_keep_exact_copies_and_renamed_candidates_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("alpha");
+    let b = dir.path().join("beta");
+    let implementation = |name: &str, param: &str, local: &str| {
+        let steps = format!("{local} = adjust({local}, {param}, 42);\n").repeat(6);
+        format!(
+            "fn {name}({param}: i32) -> i32 {{
+            let mut {local} = initial({param});
+            {steps}
+            {local}
+        }}"
+        )
+    };
+    let original = implementation("score", "input", "total");
+    for repo in [&a, &b] {
+        fs::create_dir(repo).unwrap();
+        git(repo, &["init", "-q"], 0);
+    }
+    fs::write(a.join("score.rs"), &original).unwrap();
+    fs::write(a.join("tests.rs"), &original).unwrap();
+    fs::write(a.join("output.rs"), format!("// @generated\n{original}")).unwrap();
+    fs::write(a.join("small.rs"), "fn a() { run(); } fn b() { run(); }").unwrap();
+    fs::write(
+        b.join("copy.rs"),
+        original
+            .replace("score", "copy")
+            .replace("let mut", "// copy\nlet   mut"),
+    )
+    .unwrap();
+    fs::write(
+        b.join("local.rs"),
+        implementation("calculate", "value", "sum"),
+    )
+    .unwrap();
+    fs::write(b.join("other.rs"), original.replace("adjust", "check")).unwrap();
+    fs::write(b.join("literal.rs"), original.replace("42", "43")).unwrap();
+    fs::write(b.join("broken.rs"), "fn broken(").unwrap();
+    for repo in [&a, &b] {
+        git(repo, &["add", "."], 0);
+        git(repo, &["commit", "-qm", "fixture"], 0);
+    }
+    fs::write(a.join("score.rs"), "fn dirty() {}").unwrap();
+    let db = dir.path().join("unused.db");
+    let (left, right) = (a.to_str().unwrap(), b.to_str().unwrap());
+    let text = cli(&db, &["duplicates", left, right, "--json"]);
+    assert_eq!(text, cli(&db, &["duplicates", right, left, left, "--json"]));
+    assert!(!db.exists());
+    let result: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(result["repositories"][1]["skipped_files"][0], "broken.rs");
+    assert_eq!(result["groups"].as_array().unwrap().len(), 1);
+    let group = &result["groups"][0];
+    assert_eq!(group["kind"], "candidate");
+    let copies = group["locations"].as_array().unwrap();
+    assert_eq!(copies.len(), 3);
+    assert_eq!(copies[0]["name"], "score");
+    assert_eq!(copies[1]["name"], "copy");
+    assert_eq!(copies[2]["name"], "calculate");
+    assert_eq!(copies[0]["variant"], copies[1]["variant"]);
+    assert_ne!(copies[1]["variant"], copies[2]["variant"]);
+    assert_eq!(copies[0]["revision"], git(&a, &["rev-parse", "HEAD"], 0));
+    assert_eq!(group["coupling"].as_array().unwrap().len(), 1);
+    assert_eq!(group["coupling"][0]["copies"], 2);
+}
+
+#[test]
+fn coupling_counts_joint_function_edits_not_shared_file_touches() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q"], 0);
+    let implementation = |name: &str, change: u64| {
+        let steps = "total = adjust(total, input, 42)\n".repeat(6);
+        format!(
+            "func {name}(input int) int {{
+            total := initial(input)
+            {steps}
+            return total + {change}
+        }}"
+        )
+    };
+    let mut shared = vec![];
+    for (day, a, b) in [
+        (8, 0, 0),
+        (7, 1, 1),
+        (6, 2, 2),
+        (5, 3, 3),
+        (4, 4, 3),
+        (3, 3, 3),
+        (2, 3, 3),
+    ] {
+        let left = implementation("left", a);
+        let right = implementation("right", b);
+        fs::write(
+            repo.join("both.go"),
+            format!("package p\n{left}\n{right}\nfunc other() int {{ return {day} }}\n"),
+        )
+        .unwrap();
+        git(repo, &["add", "."], 0);
+        git(repo, &["commit", "-qm", "fixture"], day);
+        if (5..=7).contains(&day) {
+            shared.push(git(repo, &["rev-parse", "HEAD"], 0));
+        }
+    }
+    let result = report(repo, "duplicates");
+    let group = &result["groups"][0];
+    assert_eq!(group["kind"], "exact");
+    assert_eq!(group["locations"][0]["start"], 2);
+    let coupling = &group["coupling"][0];
+    assert_eq!(coupling["any_changed"], 5);
+    assert_eq!(coupling["shared_days"], 3);
+    assert!(coupling["review"]["acceptance"].is_string());
+    shared.sort();
+    assert_eq!(coupling["all_changed"], serde_json::json!(shared));
+}
+
+#[test]
+fn go_renames_preserve_use_order_and_bulk_edits_do_not_trigger_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q"], 0);
+    for n in 0..=3 {
+        let steps = "sum = adjust(sum, value, limit)\n".repeat(7);
+        let original = format!(
+            "func score(value, limit int) int {{
+            sum := {n}
+            {steps}
+            return sum
+        }}"
+        );
+        let renamed = original
+            .replace("score", "compute")
+            .replace("sum", "total")
+            .replace("value", "input");
+        let swapped = original
+            .replace("score", "other")
+            .replace("adjust(sum, value, limit)", "adjust(sum, limit, value)");
+        fs::write(
+            repo.join("main.go"),
+            format!("package p\n{original}\n{renamed}\n{swapped}\n"),
+        )
+        .unwrap();
+        for file in 0..20 {
+            let value = if n == 3 { 1 } else { 0 };
+            fs::write(
+                repo.join(format!("extra{file}.go")),
+                format!("package p\nconst n{file} = {value}\n"),
+            )
+            .unwrap();
+        }
+        git(repo, &["add", "."], 0);
+        git(repo, &["commit", "-qm", "edit"], 5 - n);
+    }
+    let result = report(repo, "duplicates");
+    let group = &result["groups"][0];
+    assert_eq!(group["kind"], "candidate");
+    assert_eq!(group["locations"].as_array().unwrap().len(), 2);
+    let coupling = &group["coupling"][0];
+    assert_eq!(coupling["shared_days"], 2);
+    assert!(coupling.get("review").is_none());
+}

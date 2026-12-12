@@ -111,6 +111,40 @@ Go test files and direct Rust `#[test]` and `#[cfg(test)]` items. These
 filters are heuristic. Review the suggested scope before acting: complexity
 and repeated edits do not establish a defect.
 
+## Compare implementations
+
+```sh
+izanami duplicates ../orbit
+izanami duplicates ../caelum ../glance ../orbit --json
+```
+
+This one-off report compares whole Rust and Go function bodies within and
+across the selected Git roots. It pins each `HEAD` and shows the qualified
+name, path and line range for every copy. Supply one worktree per repository.
+The command does not register roots or write to the saved backlog.
+
+- **Exact** means matching body syntax and tokens, ignoring comments and
+  whitespace. Function names and signatures are outside the comparison.
+- **Candidate** means the bodies match after consistently replacing simple
+  parameter and local variable names. Within a group, copies with the same
+  variant number are exact matches. Different numbers need closer review.
+
+Matching is language-specific and requires at least 60 body tokens. Calls,
+operators and literal values matter. The analyser does not resolve types,
+shadowing or macros. It skips enclosing bodies containing named inner
+functions and considers those inner functions separately.
+
+For groups with multiple copies in one repository, Izanami counts commits
+editing **all** local copies versus **any** local copy in the past 90 days.
+This uses the same function history as `findings`, including signature edits.
+It excludes bulk edits to more than 20 tracked Rust or Go files. Git histories
+from different repositories are never combined.
+
+Groups with at least three joint edits across at least two UTC days, accounting
+for half or more of the observed edits, get a review suggestion and rank first.
+JSON includes the joint commit IDs. Use them to check whether the copies really
+need to evolve together before introducing a shared abstraction.
+
 ## Find frequently changed files
 
 With Git and stable Rust installed:
