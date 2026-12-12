@@ -1,6 +1,6 @@
 # Izanami
 
-Izanami is a local CLI for maintaining Rust and Go projects. It uses Git
+Izanami is a local CLI and dashboard for maintaining Rust and Go projects. It uses Git
 history to prioritise complex functions you keep changing, shows the commits
 behind each finding and suggests where to start a review.
 
@@ -38,7 +38,20 @@ izanami scan                      # Refresh all registered repositories
 izanami findings                  # Read the saved backlog
 ```
 
-Use a finding ID from the list to inspect its evidence or record a decision:
+Run `izanami dashboard` and open the printed URL (by default
+`http://127.0.0.1:7331`). Filter the queue by repository, priority or type.
+Select a finding to inspect its evidence, dismiss it with a reason or
+reopen it. The CLI and dashboard share the same ranking and decisions.
+
+**Scan history** shows the last 12 saved source scans per repository.
+Counts include dismissed hotspots and exclude imported dependencies. Partial
+scans can undercount; the queue flags older findings retained as stale.
+
+The dashboard listens only on loopback and bundles its own assets. Use
+`--port 0` to pick a free port and Ctrl+C to stop it. After running
+`izanami scan` or importing a report, click **Refresh** to reload SQLite.
+
+To review a finding in the terminal, use its ID:
 
 ```sh
 izanami show 1 --json
@@ -46,6 +59,7 @@ izanami dismiss 1 --reason "Intentional event dispatcher"
 izanami findings --all
 izanami reopen 1
 ```
+
 You can also [import dependency reports](docs/dependencies.md) from Cargo and
 Go tools. Use `--save` to add eligible reviews to the backlog.
 

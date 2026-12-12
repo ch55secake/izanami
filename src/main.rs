@@ -1,6 +1,7 @@
 mod analysis;
 mod architecture;
 mod backlog;
+mod dashboard;
 mod dependencies;
 mod duplicates;
 mod regressions;
@@ -66,6 +67,12 @@ enum Command {
     Repo(Repo),
     /// Compare captured CI measurements, or list saved CI history
     Regressions(regressions::Options),
+    /// Review the saved maintenance backlog in a local browser
+    Dashboard {
+        /// Loopback port (0 selects an available port)
+        #[arg(long, default_value_t = 7331)]
+        port: u16,
+    },
     /// Register and scan a Git root, or refresh all registered repositories
     Scan {
         repository: Option<String>,
@@ -124,6 +131,7 @@ fn main() -> Result<()> {
         Command::Repo(Repo::List) => backlog::open()?.repositories(),
         Command::Repo(Repo::Remove { id }) => backlog::open()?.remove(id),
         Command::Regressions(options) => regressions::run(options),
+        Command::Dashboard { port } => dashboard::serve(port),
         Command::Scan {
             repository,
             no_cache,
