@@ -438,11 +438,7 @@ impl Backlog {
         Ok(())
     }
 
-    pub fn show(&self, id: i64, json: bool) -> Result<()> {
-        let entry = self
-            .entries(Some(id), true)?
-            .pop()
-            .ok_or("Unknown finding ID")?;
+    fn history(&self, id: i64) -> Result<Vec<Occurrence>> {
         let mut query = self.0.prepare(
             "SELECT s.revision, s.checked_at, o.evidence FROM occurrences o JOIN scans s ON s.id=o.scan
              WHERE o.finding=? ORDER BY s.id DESC")?;
@@ -455,6 +451,15 @@ impl Backlog {
                 evidence: serde_json::from_str(row.get_ref(2)?.as_str()?)?,
             });
         }
+        Ok(history)
+    }
+
+    pub fn show(&self, id: i64, json: bool) -> Result<()> {
+        let entry = self
+            .entries(Some(id), true)?
+            .pop()
+            .ok_or("Unknown finding ID")?;
+        let history = self.history(id)?;
         if json {
             println!(
                 "{}",
@@ -496,18 +501,106 @@ impl Backlog {
     }
 
     pub fn review(&self, id: i64, reason: Option<&str>) -> Result<()> {
-        if reason == Some("") {
-            return Err("Give a reason for dismissal".into());
-        }
-        if self.0.execute(
-            "UPDATE findings SET dismissal=?1 WHERE id=?2",
-            params![reason, id],
-        )? == 0
-        {
+        if !self.set_dismissal(id, reason, None)? {
             return Err("Unknown finding ID".into());
         }
         println!("Finding {id}: {}", reason.unwrap_or("dismissal removed"));
         Ok(())
+    }
+
+    // A scan or import can change the evidence even at the same Git revision.
+    // Compare the browser's repository snapshot and decision in the update.
+    pub fn set_dismissal(
+        &self,
+        id: i64,
+        reason: Option<&str>,
+        expected: Option<(i64, Option<&str>)>,
+    ) -> Result<bool> {
+        if reason == Some("") {
+            return Err("Give a reason for dismissal".into());
+        }
+        Ok(self.0.execute(
+            "UPDATE findings SET dismissal=?1 WHERE id=?2 AND
+             (?3 IS NULL OR (active AND dismissal IS ?4 AND
+              repository IN (SELECT id FROM repositories WHERE enabled) AND
+              ?3=(SELECT max(id) FROM scans WHERE repository=findings.repository)))",
+            params![
+                reason,
+                id,
+                expected.map(|(snapshot, _)| snapshot),
+                expected.and_then(|(_, prev)| prev)
+            ],
+        )? == 1)
+    }
+
+    pub fn dashboard(&self) -> Result<impl Serialize> {
+        #[derive(Serialize)]
+        struct Snapshot {
+            repositories: Vec<Root>,
+            findings: Vec<Entry>,
+        }
+        #[derive(Serialize)]
+        struct Root {
+            root: String,
+            snapshot: Option<i64>,
+            scans: Vec<Scan>,
+        }
+        #[derive(Serialize)]
+        struct Scan {
+            revision: String,
+            checked_at: String,
+            partial: bool,
+            hotspots: i64,
+        }
+        let tx = self.0.unchecked_transaction()?;
+        let mut repositories = Vec::new();
+        let mut roots = tx.prepare(
+            "SELECT id, root, (SELECT max(id) FROM scans WHERE repository=r.id)
+             FROM repositories r WHERE enabled ORDER BY root",
+        )?;
+        // Count observations at each source snapshot, including subsequently
+        // dismissed or retired findings. Imports have independent coverage.
+        let mut query = tx.prepare(
+            "SELECT revision, checked_at, shallow OR skipped_versions>0 OR skipped_files<>'[]',
+                    (SELECT count(*) FROM occurrences WHERE scan=s.id)
+             FROM scans s WHERE repository=?1 AND window_days>0 ORDER BY id DESC LIMIT 12",
+        )?;
+        let mut rows = roots.query([])?;
+        while let Some(repo) = rows.next()? {
+            let scans = query
+                .query_map([repo.get::<_, i64>(0)?], |row| {
+                    Ok(Scan {
+                        revision: row.get(0)?,
+                        checked_at: row.get(1)?,
+                        partial: row.get(2)?,
+                        hotspots: row.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            repositories.push(Root {
+                root: repo.get(1)?,
+                snapshot: repo.get(2)?,
+                scans,
+            });
+        }
+        let findings = self.entries(None, true)?;
+        Ok(Snapshot {
+            repositories,
+            findings,
+        })
+    }
+
+    pub fn dashboard_history(&self, id: i64) -> Result<Option<impl Serialize>> {
+        let tx = self.0.unchecked_transaction()?;
+        let visible: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM findings f JOIN repositories r ON f.repository=r.id
+                           WHERE f.id=?1 AND r.enabled AND f.active)",
+            [id],
+            |row| row.get(0),
+        )?;
+        let history = visible.then(|| self.history(id)).transpose()?;
+        tx.commit()?;
+        Ok(history)
     }
 }
 
