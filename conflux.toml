@@ -1,0 +1,5 @@
+repository = "ch55secake/izanami"
+[artifacts]
+archive = "izanami-v{version}-{triple}.tar.gz"
+checksums = "SHA256SUMS"
+targets = ["darwin/amd64","darwin/arm64","linux/amd64","linux/arm64"]
